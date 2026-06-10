@@ -59,8 +59,8 @@ happy-dom ^16.8.1.
 - `crates/isom-sys`, `crates/isom` — FFI bindings + safe wrapper for the C++ engine.
 - `native/isom/` — vendored C++ + C ABI shim.
 - `panel/` — React app (reused), Tauri IPC transport; built to `panel/dist`.
-- `ci/` — RAG index builder (re-embeds the ECA corpus with the runtime fastembed
-  pipeline; output published to GitHub Releases).
+  corpus with the runtime fastembed pipeline; output published to GitHub Releases).
+  bound here under Active Dependencies then. See [[decisions/15_in-house-rag-corpus]].
 
 ## Rationale
 - **Rust over Node/TS** (Decision 08): the small-distributable goal and the safety of the

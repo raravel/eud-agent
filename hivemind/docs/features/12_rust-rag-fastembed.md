@@ -7,8 +7,7 @@ fastembed embeds the query, an in-memory brute-force cosine scan ranks a prebuil
 
 ## Embedding parity (do this FIRST — gating spike)
 The corpus index and the runtime query MUST share an embedding space, or retrieval breaks.
-- Build the index by re-embedding the ECA corpus with the SAME fastembed bge-m3 pipeline
-  used at query time — NOT a raw export of chromadb vectors.
+- Use the same bge-m3 pipeline at query time and when building the index.
 - Validate: for a fixed query set, top-k (k=5) from the Rust path matches the Python
   `sentence-transformers` baseline within tolerance (e.g. >=4/5 overlap and rank
   correlation). Record the chosen fastembed model variant + normalization in the spec.
@@ -22,7 +21,7 @@ The corpus index and the runtime query MUST share an embedding space, or retriev
   L2-normalize it (cosine == dot). Baseline: Python `sentence-transformers`
   `SentenceTransformer("BAAI/bge-m3", normalize_embeddings=True)` (ECA `rag_query.py --bge`).
 - **Method**: `ci/gen_rag_parity_fixture.py` re-embeds a deterministic 167-doc subset of the
-  ECA corpus + 10 fixed Korean queries → `src-tauri/tests/fixtures/rag_parity.json`; the
+  corpus + 10 fixed Korean queries → `src-tauri/tests/fixtures/rag_parity.json`; the
   `#[ignore]` test `rag::parity` (run: `cargo test -p eud-agent rag::parity -- --ignored`)
   re-embeds the SAME texts with fastembed and compares per-query top-5.
 - **Result**: **set parity CONFIRMED** — 9/10 queries ≥4/5 top-5 overlap, mean 3.90/5 (only
@@ -78,4 +77,3 @@ sequenceDiagram
 - the index builder (or script) — corpus re-embed + `.bin` (`ERAG`/v1) writer + sha256
 - `src-tauri/src/rag.rs` `#[cfg(test)] mod parity` — `#[ignore]` parity test vs Python baseline fixtures
 - external: `fastembed` (bge-m3 ONNX + HF cache), `ort` (transitive) — **no `rusqlite`**
-- [BOUND 2026-06-10 from EUD-118-1729] `.github/workflows/build-rag-index.yml` — CI workflow (tag `rag-index-v*` / manual): builds the the index builder standalone builder, runs it against the checked-out ECA corpus, and publishes `rag-index.bin` + `.sha256` + a `rag_index{url,sha256,version}` manifest as a GitHub Release asset for the bootstrap (feature 10). Requires repo `vars.ECA_REPO` + `secrets.ECA_TOKEN`.
