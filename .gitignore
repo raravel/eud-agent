@@ -44,6 +44,11 @@ src-tauri/gen/
 # headers here, OUTSIDE native/isom/; regenerated every build, never committed)
 native/include/
 
+
+/rag-index.bin
+/rag-index.bin.sha256
+/rag-index.manifest.json
+
 # Local data and tooling
 /ci/
 /.github/workflows/build-rag-index.yml
