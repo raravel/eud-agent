@@ -93,3 +93,4 @@ critical path and NOT wired into CI (the `ubuntu-latest` runner has no GPU).
 - `src-tauri/src/rag.rs` — `IndexEntry.tier_level`, v2 write/load (MAGIC unchanged, VERSION=2), `TIER_WEIGHT`, weighted `rank()`
 - `src-tauri/src/bootstrap.rs` — manifest version/sha256, loader requires v2
 - external: `fastembed 5.15` (BGEM3Q), `sha2` (manifest digest)
+- [BOUND 2026-06-12 from EUD-159-22ba] `src-tauri/src/setup.rs` — run_bootstrap_inner re-fetches the release manifest when the pinned rag_index version != REQUIRED_RAG_INDEX_VERSION, so a stale v1 install upgrades to v2
