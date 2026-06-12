@@ -2264,15 +2264,15 @@
       "scope": []
     },
     "EUD-152-0709": {
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "type": "story",
       "parent": "EUD-149-fcc8",
       "depends_on": [],
       "title": "v1 to v2 migration and bootstrap/CI republish",
       "updated": "2026-06-12",
-      "completed_at": null,
-      "path": "active/EUD-152-0709.md",
+      "completed_at": "2026-06-12T17:53:45.150804",
+      "path": "done/EUD-152-0709.md",
       "scope": []
     },
     "EUD-153-7163": {
