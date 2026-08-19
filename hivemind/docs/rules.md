@@ -10,7 +10,8 @@ in-editor WebView2 hosting and Python server.
 - **NEVER modify EUD Editor 3 source, binaries, or repo** (third-party, Buizz). Integration
   = file copies only: `bridge/*.lua` into `Data\Lua\TriggerEditor\`; runtime state under
   `Data\agent\`.
-  The legacy `chromadb_bge` sqlite (v1, formerly in the ECA repo) is unused and NEVER imported —
+  repositories; corpus refresh never runs in CI and secrets are never committed. The legacy
+  `chromadb_bge` sqlite (v1, formerly in the ECA repo) is unused and NEVER imported —
   chromadb mutates tracked sqlite on open (proven LFS churn); that caveat is chromadb-specific. The
   distributed RAG index (`rag-index.bin`) is a static read-only CI artifact published to a GitHub
   Release, NOT committed. See [[decisions/15_in-house-rag-corpus]].

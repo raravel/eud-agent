@@ -10,6 +10,8 @@ __pycache__/
 .ruff_cache/
 .pytest_cache/
 
+/*_cookie.txt
+
 # Node (optional epscript-lsp, panel tooling)
 node_modules/
 panel/node_modules/

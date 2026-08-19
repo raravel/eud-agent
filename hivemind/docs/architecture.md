@@ -154,8 +154,9 @@ eud-agent/
 └── scripts/                        # install_bridge.ps1, dev_run.ps1
 ```
 
-in plain git — not LFS); the CI re-embeds it and publishes the static `rag-index.bin` as a GitHub
-Release asset, never committed here (see [[decisions/15_in-house-rag-corpus]]; the chromadb-sqlite
+data and commit-pinned public repositories, then committed in plain git — not LFS); CI re-embeds it
+and publishes the static `rag-index.bin` as a GitHub Release asset, never committed here (see
+[[decisions/15_in-house-rag-corpus]]; the chromadb-sqlite
 churn caveat in rules.md applies only to the legacy chromadb, not the static `.bin`).
 
 ## Key design decisions (carry-over, still in force)

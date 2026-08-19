@@ -91,6 +91,7 @@ critical path and NOT wired into CI (the `ubuntu-latest` runner has no GPU).
 
 - `src-tauri/src/engine.rs` — `EPS_IDIOMS` constant + placement in `build_system_prompt` / `resume_turn_text`
 - `src-tauri/src/rag.rs` — `IndexEntry.tier_level`, v2 write/load (MAGIC unchanged, VERSION=2), `TIER_WEIGHT`, weighted `rank()`
-- `src-tauri/src/bootstrap.rs` — manifest version/sha256, loader requires v2
+- `src-tauri/src/bootstrap.rs` — persisted index loader still requires binary layout v2; release
+  generation v3 forces installed v2 corpus assets to refresh through the manifest/sha256 path
 - external: `fastembed 5.15` (BGEM3Q), `sha2` (manifest digest)
-- [BOUND 2026-06-12 from EUD-159-22ba] `src-tauri/src/setup.rs` — run_bootstrap_inner re-fetches the release manifest when the pinned rag_index version != REQUIRED_RAG_INDEX_VERSION, so a stale v1 install upgrades to v2
+- [BOUND 2026-06-12 from EUD-159-22ba; advanced to release generation v3] `src-tauri/src/setup.rs` — `run_bootstrap_inner` re-fetches the release manifest when the pinned `rag_index.version` differs from `REQUIRED_RAG_INDEX_VERSION`, so stale v1/v2 installations upgrade to v3
