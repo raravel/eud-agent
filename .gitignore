@@ -70,6 +70,9 @@ crates/isom/target/
 # Git Bash crash dumps
 *.stackdump
 
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+/graft/
+
 # Local data and tooling
 /ci/
 /.github/workflows/build-rag-index.yml
