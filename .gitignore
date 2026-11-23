@@ -85,6 +85,9 @@ crates/isom/target/
 /sc.h
 /sample.e3s
 
+# Official ONNX Runtime DLL staged by src-tauri/build.rs (src-tauri/src/ort_pin.rs)
+/src-tauri/resources/onnxruntime/
+
 # Local data and tooling
 /ci/
 /.github/workflows/build-rag-index.yml
