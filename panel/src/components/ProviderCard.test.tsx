@@ -31,6 +31,18 @@ function renderCard(
 }
 
 describe("ProviderCard", () => {
+  it("guides users to install Codex externally when managed installation is unavailable", () => {
+    renderCard({
+      provider: "codex",
+      availability: "needs-install",
+      selectedAsDefault: true,
+      canInstall: false,
+      experimental: false,
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("codex --version");
+    expect(screen.queryByRole("button", { name: "설치" })).not.toBeInTheDocument();
+  });
+
   it.each(["opencode-go", "opencode-zen"] as const)(
     "clears an %s key and never echoes it after submit",
     async (provider) => {
