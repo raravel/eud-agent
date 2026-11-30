@@ -556,9 +556,10 @@ pub async fn install(dirs: &DataDirs) -> Result<ClaudeAuthState, String> {
         if actual != checksum {
             return Err("provider binary checksum mismatch".to_string());
         }
+        // WinVerifyTrust must be able to reopen the binary without a writer.
+        drop(file);
         #[cfg(unix)]
         {
-            drop(file);
             use std::os::unix::fs::PermissionsExt as _;
             fs::set_permissions(&temp, fs::Permissions::from_mode(0o755))
                 .map_err(|_| "provider binary cannot be written".to_string())?;
