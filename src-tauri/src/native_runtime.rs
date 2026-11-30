@@ -1342,15 +1342,26 @@ revision={}
                 Vec::new()
             } else {
                 let pylock_path = staging.join("pylock.toml");
+                let cache = self.dirs.python_downloads_dir().join("uv-cache");
+                ensure_plain_directory_path(cache.parent().unwrap_or(&cache), &cache)?;
+                let mut install_python = Command::new(uv);
+                configure_managed_uv_command(&mut install_python, &staging, &cache);
+                install_python
+                    .env_remove("UV_NO_PYTHON_DOWNLOADS")
+                    .args(["python", "install", "--no-bin", "--no-registry", &python_version]);
+                run_managed_uv_command(install_python, PYTHON_INSTALL_TIMEOUT, cancellation)
+                    .map_err(|error| format!("프로젝트용 Python 준비 실패: {error}"))?;
                 run_managed_uv(
                     uv,
                     &staging,
-                    &self.dirs.python_downloads_dir().join("uv-cache"),
+                    &cache,
                     [
                         "--no-config",
                         "--no-python-downloads",
                         "pip",
                         "compile",
+                        "--python",
+                        &python_version,
                         "--quiet",
                         "--python-platform",
                         "x86_64-pc-windows-msvc",
@@ -1432,6 +1443,8 @@ revision={}
                         .arg("--no-python-downloads")
                         .arg("pip")
                         .arg("install")
+                        .arg("--python")
+                        .arg(&python_version)
                         .arg("--quiet")
                         .arg("--no-index")
                         .arg("--no-deps")
@@ -2256,6 +2269,8 @@ fn configure_managed_uv_command(command: &mut Command, cwd: &Path, cache: &Path)
     }
     command
         .env("UV_CACHE_DIR", cache)
+        .env("UV_PYTHON_INSTALL_DIR", cache.with_file_name("interpreters"))
+        .env("UV_MANAGED_PYTHON", "1")
         .env("UV_NO_CONFIG", "1")
         .env("UV_NO_PYTHON_DOWNLOADS", "1")
         .env("UV_KEYRING_PROVIDER", "disabled");
@@ -3211,7 +3226,7 @@ mod tests {
             .prepare_python_dependencies(
                 "real-python-session",
                 &project_id,
-                vec!["regex==2024.11.6".to_string()],
+                vec!["regex==2025.11.3".to_string()],
             )
             .unwrap();
         let claimed = manager
@@ -3243,7 +3258,7 @@ mod tests {
         let missing_error = manager.build(&project_id).unwrap_err();
         assert!(missing_error.contains("네트워크"), "got: {missing_error}");
         assert!(
-            missing_error.contains("regex==2024.11.6"),
+            missing_error.contains("regex==2025.11.3"),
             "got: {missing_error}"
         );
         assert_eq!(fs::read(manifest_path.clone()).unwrap(), stable_manifest);
