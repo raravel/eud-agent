@@ -16,7 +16,6 @@ const CLAUDE_BIN_FILENAME: &str = "claude.exe";
 #[cfg(not(windows))]
 const CLAUDE_BIN_FILENAME: &str = "claude";
 const MAX_MANIFEST_BYTES: usize = 2 * 1024 * 1024;
-const MAX_BINARY_BYTES: u64 = 350 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -502,7 +501,7 @@ pub async fn install(dirs: &DataDirs) -> Result<ClaudeAuthState, String> {
         MAX_MANIFEST_BYTES as u64,
     )
     .await?;
-    let checksum = manifest_checksum(&manifest_bytes, release_platform())?;
+    let (checksum, expected_size) = manifest_artifact(&manifest_bytes, release_platform())?;
     let destination = dirs.claude_bin_dir().join(CLAUDE_BIN_FILENAME);
     fs::create_dir_all(dirs.claude_bin_dir())
         .map_err(|_| "provider install directory cannot be created".to_string())?;
@@ -517,12 +516,11 @@ pub async fn install(dirs: &DataDirs) -> Result<ClaudeAuthState, String> {
         .send()
         .await
         .map_err(|_| "provider_transport_closed".to_string())?;
-    if !response.status().is_success()
-        || response
-            .content_length()
-            .is_some_and(|length| length > MAX_BINARY_BYTES)
-    {
+    if !response.status().is_success() {
         return Err("provider_transport_closed".to_string());
+    }
+    if response.content_length().is_some_and(|length| length != expected_size) {
+        return Err("provider binary size mismatch".to_string());
     }
     let result = async {
         let mut file = fs::File::create(&temp)
@@ -538,7 +536,7 @@ pub async fn install(dirs: &DataDirs) -> Result<ClaudeAuthState, String> {
             size = size
                 .checked_add(chunk.len() as u64)
                 .ok_or_else(|| "provider binary is too large".to_string())?;
-            if size > MAX_BINARY_BYTES {
+            if size > expected_size {
                 return Err("provider binary is too large".to_string());
             }
             hasher.update(&chunk);
@@ -552,6 +550,9 @@ pub async fn install(dirs: &DataDirs) -> Result<ClaudeAuthState, String> {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
+        if size != expected_size {
+            return Err("provider binary size mismatch".to_string());
+        }
         if actual != checksum {
             return Err("provider binary checksum mismatch".to_string());
         }
@@ -579,17 +580,22 @@ pub async fn install(dirs: &DataDirs) -> Result<ClaudeAuthState, String> {
     Ok(login_status(dirs))
 }
 
-fn manifest_checksum(bytes: &[u8], platform: &str) -> Result<String, String> {
+fn manifest_artifact(bytes: &[u8], platform: &str) -> Result<(String, u64), String> {
     let value: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|_| "provider_protocol_changed".to_string())?;
-    let checksum = value
-        .pointer(&format!("/platforms/{platform}/checksum"))
+    let artifact = &value["platforms"][platform];
+    let size = artifact["size"]
+        .as_u64()
+        .filter(|size| *size > 0)
+        .ok_or_else(|| "provider_protocol_changed".to_string())?;
+    let checksum = artifact
+        .get("checksum")
         .and_then(serde_json::Value::as_str)
         .ok_or_else(|| "provider_protocol_changed".to_string())?;
     if checksum.len() != 64 || !checksum.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("provider_protocol_changed".to_string());
     }
-    Ok(checksum.to_ascii_lowercase())
+    Ok((checksum.to_ascii_lowercase(), size))
 }
 
 /// Claude Code release-manifest platform key for this build target.
@@ -867,14 +873,14 @@ mod tests {
 
     #[test]
     fn manifest_requires_exact_platform_checksum() {
-        let manifest = br#"{"platforms":{"win32-x64":{"checksum":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}"#;
+        let manifest = br#"{"platforms":{"win32-x64":{"size":403083424,"checksum":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}"#;
         assert_eq!(
-            manifest_checksum(manifest, "win32-x64").unwrap(),
-            "a".repeat(64)
+            manifest_artifact(manifest, "win32-x64").unwrap(),
+            ("a".repeat(64), 403083424)
         );
-        assert!(manifest_checksum(manifest, "win32-arm64").is_err());
-        assert!(manifest_checksum(
-            br#"{"platforms":{"win32-x64":{"checksum":"bad"}}}"#,
+        assert!(manifest_artifact(manifest, "win32-arm64").is_err());
+        assert!(manifest_artifact(
+            br#"{"platforms":{"win32-x64":{"size":1,"checksum":"bad"}}}"#,
             "win32-x64"
         )
         .is_err());
