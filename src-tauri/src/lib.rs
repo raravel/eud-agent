@@ -87,6 +87,7 @@ pub mod setup;
 pub mod skills;
 pub mod source_snapshot;
 pub mod steer;
+pub(crate) mod sync_lint;
 pub mod task_state;
 pub mod team;
 pub mod tool_exec;

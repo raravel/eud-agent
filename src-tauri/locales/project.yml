@@ -254,6 +254,9 @@ build.mpq_block_limit:
 build.mpq_block_warning:
   ko: "출력 맵의 MPQ 블록 테이블이 %{entries}개로 StarCraft 한도 %{STARCRAFT_MPQ_BLOCK_LIMIT}개의 %{percent}%입니다. 한도를 넘으면 맵이 \"시나리오가 유효하지 않거나 손상\"으로 열리지 않으니, 코드를 더 늘리기 전에 오브젝트(트리거) 수를 줄이세요."
   en: "The output map's MPQ block table has %{entries} entries, %{percent}% of StarCraft's limit of %{STARCRAFT_MPQ_BLOCK_LIMIT}. Over the limit the map will not open (\"This scenario is invalid or corrupt\"), so reduce the number of objects (triggers) before adding more code."
+build.local_shared_action:
+  ko: "내 화면 조건(getuserplayerid/IsUserCP) 안에서 %{call}을(를) 호출합니다. 이 호출은 유닛 생성 같은 공유 액션을 실행하므로, 한 컴퓨터에서만 실행되면 멀티에서 방이 갈립니다. 공유 경로에서 모든 컴퓨터가 똑같이 호출하고, 글자만 로컬로 쓰세요(오류 줄은 raise_CCMU를 공유 경로에서 부른 뒤 0x640B60 + 218 * 12를 로컬로 덮어쓰기)."
+  en: "%{call} is called under a local-player condition (getuserplayerid/IsUserCP). It runs a shared action such as unit creation, so when only one machine runs it the multiplayer game desyncs. Call it on the shared path on every machine and keep only the text local (for the error line, call raise_CCMU on the shared path, then overwrite 0x640B60 + 218 * 12 locally)."
 build.stale_log:
   ko: "이전 빌드 로그를 지우지 못했습니다: %{error}"
   en: "Could not remove the previous build log: %{error}"

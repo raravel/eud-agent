@@ -1191,6 +1191,9 @@ pub fn run_native_build_with_python_and_cancellation(
     if result.ok {
         check_mpq_block_table(&mut result, mpq_block_table_entries(&output_map));
     }
+    result
+        .warnings
+        .extend(crate::sync_lint::project_warnings(project));
     Ok(result)
 }
 
