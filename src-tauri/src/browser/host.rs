@@ -14,7 +14,8 @@
 //! request) an agent call caused to a domain its session has not approved
 //! waits for the user. Every other request continues at once, so the user's
 //! own browsing is never held. External protocol launches are cancelled, and
-//! a page's popups become tabs only for a person's gesture or an agent call.
+//! a page's popups open only for a person's gesture (a popup window linked to
+//! its opener) or an agent call (a tab).
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -44,6 +45,11 @@ use super::{
 
 /// The chrome strip's height, in logical pixels.
 const CHROME_HEIGHT: f64 = 76.0;
+/// Labels of a person's popup windows ([`BrowserHost::open_popup_window`]);
+/// no capability names them.
+const POPUP_WINDOW_PREFIX: &str = "browser-popup-";
+/// Popup windows open at once.
+const MAX_POPUP_WINDOWS: usize = 4;
 /// wry's own WebView2 arguments, restated: a webview with its own data
 /// directory gets exactly these, so every tab shares one environment.
 const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
@@ -432,6 +438,8 @@ struct Inner {
     popups: Mutex<policy::PopupGate>,
     /// Serializes creating the window.
     window: tokio::sync::Mutex<()>,
+    /// The number of the next popup window's label.
+    next_popup: AtomicU64,
     downloads: DownloadStore,
     /// The chrome covers the tab area while its downloads list is open.
     chrome_expanded: AtomicBool,
@@ -484,6 +492,7 @@ impl BrowserHost {
                 tabs: Mutex::new(HashMap::new()),
                 popups: Mutex::new(policy::PopupGate::default()),
                 window: tokio::sync::Mutex::new(()),
+                next_popup: AtomicU64::new(1),
                 downloads,
                 chrome_expanded: AtomicBool::new(false),
                 confirmations: Mutex::new(policy::OpenConfirmations::default()),
@@ -758,6 +767,10 @@ impl BrowserHost {
         for tab in tabs.values() {
             cdp::forget(tab.webview.label());
         }
+        // A sign-in popup goes with the window its opener lived in.
+        for window in self.popup_windows() {
+            let _ = window.close();
+        }
     }
 
     // ---------------------------------------------------------------- tabs
@@ -1007,11 +1020,9 @@ impl BrowserHost {
             Self::from_weak(&on_download)
                 .is_some_and(|host| host.on_download(webview.label(), event))
         })
-        .on_new_window(move |url, _features| {
-            if let Some(host) = Self::from_weak(&on_popup) {
-                host.open_popup(&popup_label, url);
-            }
-            NewWindowResponse::Deny
+        .on_new_window(move |url, features| match Self::from_weak(&on_popup) {
+            Some(host) => host.open_popup(&popup_label, url, features),
+            None => NewWindowResponse::Deny,
         })
         .on_document_title_changed(move |webview, title| {
             if let Some(host) = Self::from_weak(&on_title) {
@@ -1034,11 +1045,22 @@ impl BrowserHost {
         })
     }
 
-    /// A page opened a window: it becomes a new tab of the same session,
-    /// when a person's gesture or an agent call opened it ([`policy::PopupGate`]:
-    /// a few at a time, within the session's tab limit). Any other popup is
-    /// dropped.
-    fn open_popup(&self, opener_label: &str, url: tauri::Url) {
+    /// A page opened a window, when a person's gesture or an agent call
+    /// opened it ([`policy::PopupGate`]: a few at a time, within the
+    /// session's tab limit); any other popup is dropped. An agent
+    /// interaction's popup becomes a new tab of the same session. A person's
+    /// popup becomes a popup window linked to its opener
+    /// ([`Self::open_popup_window`]), because a sign-in popup ("Continue with
+    /// Google") hands its result back through `window.opener`, which a tab
+    /// opened on the same URL does not have.
+    ///
+    /// Runs on the UI thread, after the opener's new-window event returned.
+    fn open_popup(
+        &self,
+        opener_label: &str,
+        url: tauri::Url,
+        features: tauri::webview::NewWindowFeatures,
+    ) -> NewWindowResponse<tauri::Wry> {
         let owner = {
             let registry = self.inner.registry.lock();
             registry
@@ -1055,10 +1077,10 @@ impl BrowserHost {
                 })
         };
         let Some((tab_id, session_id, project_id, open_tabs)) = owner else {
-            return;
+            return NewWindowResponse::Deny;
         };
         let Ok(opener) = self.runtime(&tab_id) else {
-            return;
+            return NewWindowResponse::Deny;
         };
         let user_initiated = opener
             .guard
@@ -1077,7 +1099,7 @@ impl BrowserHost {
         };
         let Ok(url) = checked else {
             eprintln!("eud-agent: browser popup refused (address): {url}");
-            return;
+            return NewWindowResponse::Deny;
         };
         if let Err(refusal) = self.inner.popups.lock().admit(
             &session_id,
@@ -1087,7 +1109,10 @@ impl BrowserHost {
             Instant::now(),
         ) {
             eprintln!("eud-agent: browser popup refused ({refusal:?}): {url}");
-            return;
+            return NewWindowResponse::Deny;
+        }
+        if !agent_driven {
+            return self.open_popup_window(&url, features);
         }
         // A popup the agent's interaction opened is the agent's load: it
         // runs under that interaction (and leaves it a grace), so its
@@ -1115,6 +1140,75 @@ impl BrowserHost {
                 Err(error) => eprintln!("eud-agent: browser popup tab was not opened: {error}"),
             }
         });
+        NewWindowResponse::Deny
+    }
+
+    /// A person's popup ([`Self::open_popup`]) as its own window linked to
+    /// the opener: same profile and WebView2 environment, the tab's
+    /// navigation rule on its main frame and (with external protocol
+    /// launches) on every frame before it loads, no downloads, no popups of
+    /// its own, and no capability (`browser-popup-*` is in none). The agent
+    /// never sees or drives it; it closes itself (`window.close()`), or the
+    /// user closes it, or it goes with the browser window.
+    fn open_popup_window(
+        &self,
+        url: &tauri::Url,
+        features: tauri::webview::NewWindowFeatures,
+    ) -> NewWindowResponse<tauri::Wry> {
+        if self.popup_windows().len() >= MAX_POPUP_WINDOWS {
+            eprintln!("eud-agent: browser popup refused (too many popup windows): {url}");
+            return NewWindowResponse::Deny;
+        }
+        let label = format!(
+            "{POPUP_WINDOW_PREFIX}{}",
+            self.inner.next_popup.fetch_add(1, Ordering::SeqCst)
+        );
+        let built = tauri::WebviewWindowBuilder::new(
+            &self.inner.app,
+            &label,
+            WebviewUrl::External("about:blank".parse().expect("about:blank parses")),
+        )
+        .title(url.host_str().unwrap_or_default())
+        .inner_size(520.0, 720.0)
+        .window_features(features)
+        .data_directory(self.inner.profile_dir.clone())
+        .additional_browser_args(BROWSER_ARGS)
+        .on_navigation(super::page_navigation_allowed)
+        .on_new_window(|url, _| {
+            eprintln!("eud-agent: browser popup refused (opened by a popup window): {url}");
+            NewWindowResponse::Deny
+        })
+        .on_download(|_, _| false)
+        .on_document_title_changed(|window, title| {
+            let _ = window.set_title(&title);
+        })
+        .build();
+        let window = match built {
+            Ok(window) => window,
+            Err(error) => {
+                eprintln!("eud-agent: browser popup window was not opened: {error}");
+                return NewWindowResponse::Deny;
+            }
+        };
+        if let Err(error) =
+            cdp::install_popup_window_guards(&window, super::page_navigation_allowed)
+        {
+            eprintln!("eud-agent: browser popup window was not guarded: {error}");
+            let _ = window.destroy();
+            return NewWindowResponse::Deny;
+        }
+        NewWindowResponse::Create { window }
+    }
+
+    /// The person's popup windows open now ([`Self::open_popup_window`]).
+    fn popup_windows(&self) -> Vec<tauri::WebviewWindow> {
+        self.inner
+            .app
+            .webview_windows()
+            .into_iter()
+            .filter(|(label, _)| label.starts_with(POPUP_WINDOW_PREFIX))
+            .map(|(_, window)| window)
+            .collect()
     }
 
     fn tabs_of(&self, session_id: &str) -> Value {
@@ -1164,6 +1258,7 @@ impl BrowserHost {
     pub async fn reset_profile(&self) -> Result<(), String> {
         let _creating = self.inner.window.lock().await;
         let open = self.inner.app.get_window(BROWSER_WINDOW_LABEL).is_some()
+            || !self.popup_windows().is_empty()
             || !self.inner.registry.lock().all().is_empty();
         if !open {
             self.inner.downloads.forget_all();
