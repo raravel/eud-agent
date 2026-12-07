@@ -7463,6 +7463,8 @@ impl SessionToolRuntime {
             return Some(crate::map_test::skipped("time_budget", None));
         };
         let epmap = epmap_beside(map);
+        let root = self.project_root().ok();
+        let desync_dir = root.as_deref().and_then(|root| fresh_desync_dir(root, None));
         let request = crate::map_test::RunRequest {
             map,
             script: None,
@@ -7471,10 +7473,20 @@ impl SessionToolRuntime {
             profile: false,
             time_limit,
             shots_dir: None,
+            // Two humans where the map has two human slots, so a local-player branch
+            // that changes shared state shows up as a desync without any test.
+            players: Some(CRASH_CHECK_PLAYERS),
+            desync_dir: desync_dir.as_deref(),
         };
         Some(
             match crate::map_test::run(&self.services.dirs, &request, cancellation) {
-                Ok(report) => crate::map_test::crash_check_summary(&report),
+                Ok(report) => {
+                    let mut summary = crate::map_test::crash_check_summary(&report);
+                    if let Some(root) = root.as_deref() {
+                        relativize_desync_dumps(&mut summary, root);
+                    }
+                    summary
+                }
                 Err(error) => crate::map_test::skipped("runner_error", Some(error)),
             },
         )
@@ -7505,6 +7517,22 @@ impl SessionToolRuntime {
         if path.is_some() && frames.is_some() {
             return Err(
                 "path(스크립트 실행)와 frames(스크립트 없이 실행)는 함께 쓸 수 없습니다."
+                    .to_string(),
+            );
+        }
+        let players = match args.get("players") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(
+                value
+                    .as_u64()
+                    .filter(|players| (1..=8).contains(players))
+                    .ok_or_else(|| "players는 1부터 8 사이의 정수여야 합니다.".to_string())?
+                    as u8,
+            ),
+        };
+        if players.is_some() && frames.is_none() {
+            return Err(
+                "players는 frames(스크립트 없이 실행)와 함께만 씁니다. 테스트 파일은 `// @players N` 머리말로 인원을 정합니다."
                     .to_string(),
             );
         }
@@ -7584,6 +7612,7 @@ impl SessionToolRuntime {
                     )
                 })?;
             }
+            let desync_dir = fresh_desync_dir(&root, label.as_deref());
             let request = crate::map_test::RunRequest {
                 map: &map,
                 script: run.as_ref().map(|(_, absolute)| absolute.as_path()),
@@ -7594,8 +7623,16 @@ impl SessionToolRuntime {
                 profile,
                 time_limit,
                 shots_dir: shots_dir.as_deref(),
+                players: run
+                    .is_none()
+                    .then(|| players.unwrap_or(CRASH_CHECK_PLAYERS))
+                    .filter(|players| *players >= 2),
+                desync_dir: desync_dir.as_deref(),
             };
-            let report = crate::map_test::run(&self.services.dirs, &request, token)?;
+            let mut report = crate::map_test::run(&self.services.dirs, &request, token)?;
+            if let Some(runtime) = report.get_mut("runtime") {
+                relativize_desync_dumps(runtime, &root);
+            }
             results.push(match label {
                 Some(label) => crate::map_test::test_report_for_model(&label, &report),
                 None => crate::map_test::plain_report_for_model(&report),
@@ -8537,6 +8574,50 @@ fn shots_dir_for(root: &Path, label: &str) -> PathBuf {
         .map_or(name.len(), |suffix| name.len() - suffix.len());
     let stem = name[..cut].replace(['/', '\\'], "_");
     root.join("build").join("test").join("shots").join(stem)
+}
+
+/// The humans of the crash check after a build and of a plain `map_test_run`: two, capped by the
+/// map's human slots, so a local-player branch that changes shared state is caught as a desync.
+const CRASH_CHECK_PLAYERS: u8 = 2;
+
+/// `build/test/desync/<test>/` of one test, or `build/test/desync/_run/` of a run without one,
+/// emptied for the run; `None` when it cannot be made (the run then keeps its dumps in temp).
+fn fresh_desync_dir(root: &Path, label: Option<&str>) -> Option<PathBuf> {
+    let base = root.join("build").join("test").join("desync");
+    let dir = match label {
+        Some(label) => {
+            let shots = shots_dir_for(root, label);
+            base.join(shots.file_name()?)
+        }
+        None => base.join("_run"),
+    };
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
+/// Rewrites a desync's dump paths under `root` to project-relative ones the model can read.
+fn relativize_desync_dumps(runtime: &mut Value, root: &Path) {
+    let Some(dumps) = runtime.get_mut("dumps").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let plain_root = PathBuf::from(
+        root.to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .to_string(),
+    );
+    for dump in dumps.iter_mut() {
+        if let Some(relative) = dump
+            .as_str()
+            .and_then(|path| {
+                let path = Path::new(path.trim_start_matches(r"\\?\"));
+                path.strip_prefix(&plain_root).ok().map(Path::to_path_buf)
+            })
+            .map(|path| path.to_string_lossy().replace('\\', "/"))
+        {
+            *dump = Value::String(relative);
+        }
+    }
 }
 
 /// Rewrites every shot's `file` to a project-relative path and returns the first
