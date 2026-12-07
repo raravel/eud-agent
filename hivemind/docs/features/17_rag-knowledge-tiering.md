@@ -47,6 +47,7 @@ the L0 item number rather than restating the prohibition.
 | `eud_book.jsonl`, `cafebook.jsonl`, `scrmapdocs_en.jsonl`, `eudplib_api.jsonl`, `eudplib_examples.jsonl`, `eud_editor_schema.jsonl` | primary reference | 3 | verified manuals, APIs, examples, and editor schema |
 | `board_강좌팁`, `board_연구칼럼` | lecture/research | 2 | curated write-ups |
 | `eudtools_wiki.jsonl`, `eudtools_reference.jsonl` | lecture/research | 2 | legacy technical references; game behavior remains unverified |
+| `scr_ums_reference.jsonl` | lecture/research | 2 | SC:R 1.23.10 EUD address/trigger/CHK/iscript/aiscript reference by eudtrg, collected with the author's permission (2026-12-07); not re-verified in game |
 | `board_유틸리티툴`, `board_Lua자료실`, `user_*` | general | 1 | general posts |
 | `eudtools_wiki_experimental.jsonl` (row source within `eudtools_wiki.jsonl`) | general | 1 | experimental or unstable legacy techniques |
 | `board_질문답변` | Q&A | 0 | questions; may contain wrong/unsolved code |

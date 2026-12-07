@@ -111,3 +111,19 @@ Linked images were visually inspected for textual descriptions only, at the body
 Images, binaries, JavaScript sources, EUDDB and other wiki pages are not index inputs.
 Original English excerpts and separately labeled Korean editorial context are retained.
 Legacy examples and experimental/version-dependent claims are not current verified authoring APIs.
+
+================================================================================
+eudtrg/scr-ums-reference @ e491ba1c294e58e8e3a5412aa33f3e5bc54b197c
+Original author: eudtrg (SCR UMS Reference)
+https://github.com/eudtrg/scr-ums-reference
+https://eudtrg.github.io/scr-ums-reference/
+--------------------------------------------------------------------------------
+User confirmed on 2026-12-07 that the author permitted collecting these materials into the RAG corpus. Permission basis: user confirmation of the author's consent, not an upstream license grant. No license is assigned.
+No upstream license text is supplied for this snapshot; no MIT or other license is inferred.
+Selected Korean data files (only these five):
+  data/eud.json
+  data/triggers.json
+  data/chk.json
+  data/iscript.json
+  data/aiscript.json
+English duplicates (data/en/*), dat.json, tbl.json, colors.json and the site's scripts are not index inputs.

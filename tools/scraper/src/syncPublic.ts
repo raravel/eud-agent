@@ -2,11 +2,12 @@ import { syncPublicSources } from "./publicSources.js";
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
-  if (args.some((arg) => arg !== "--only=eudtools") || args.length > 1) {
-    throw new Error("Usage: npm run sync-public -- [--only=eudtools]");
+  const only = { "--only=eudtools": "eudtools", "--only=scr-ums": "scr-ums" } as const;
+  if (args.length > 1 || args.some((arg) => !(arg in only))) {
+    throw new Error("Usage: npm run sync-public -- [--only=eudtools|--only=scr-ums]");
   }
   const summaries = await syncPublicSources(
-    undefined, args.length ? "eudtools" : "all"
+    undefined, args.length ? only[args[0] as keyof typeof only] : "all"
   );
   for (const summary of summaries) {
     console.error(
