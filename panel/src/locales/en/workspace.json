@@ -7,7 +7,12 @@
     "documentTab": "{{label}} document tab",
     "closeTab": "Close {{label}} tab",
     "closeTabTitle": "Close tab (Ctrl+W)",
-    "closeAll": "Close all"
+    "closeAll": "Close all",
+    "splitRight": "Split right",
+    "splitDown": "Split down",
+    "close": "Close",
+    "groupLabel": "Tab group {{index}}",
+    "dropHint": "Drop here to move the tab, or on an edge to split"
   },
   "gitConsent": {
     "title": "May the app commit to this project's git history?",

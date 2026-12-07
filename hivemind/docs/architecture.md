@@ -20,7 +20,7 @@ The page reaches no app command because its origin is opaque: Tauri refuses `ipc
 verified live, with the invoke key in the frame). `localStorage` and cookies do not work there.
 A small script appended to each page keeps project links in the frame and posts other http(s) links to
 the panel, which opens them in the system browser only while the frame has the focus and a user
-activation is live, at most one per second. Only the page of the tab on screen runs; it reloads when
+activation is live, at most one per second. Only the page of a tab on screen (its group's active tab) runs; it reloads when
 shown again and whenever the file list reloads (a finished turn included). Keyboard shortcuts of the
 panel do not work while the page has the focus, and media is served without byte ranges. The phone
 and the agent's browser tools are unchanged.
@@ -1453,12 +1453,23 @@ the focused pane, and another pane waiting for an answer or plan review shows "�
 event that creates a worker session opens it in a new pane beside its parent while fewer than 4
 panes are open.
 
-The center tab strip belongs to a session (`lib/centerTabGroups.ts`): the documents, reference
-articles, DAT 위키 and 사운드 tabs a session opened and the tab it last showed form its group, and
-selecting another session (a sidebar pick or a focused pane) swaps the whole group. Groups persist
-per project in localStorage (`eud-agent.centerTabs/1:<projectPath>`), dropping deleted sessions and
-files that no longer exist. Alt+1..8 picks a tab by position, Alt+9 the last, Ctrl+PageUp/PageDown
-cycle with wrap-around, Ctrl+W closes, and a middle click closes a tab.
+The center column is an editor-group layout (2026-12-07, `lib/centerLayout.ts`,
+`CenterGroupView.tsx`): a binary tree of at most 4 groups, each with its own tab strip, active tab
+and resizable split. Every open tab, the 대화 tab included, lives in exactly one group; reopening a
+tab focuses the group holding it, and a new tab opens in the focused group. A tab dragged onto
+another strip moves there (or reorders), onto the outer quarter of a group's surface splits that
+group toward that side (a drop layer covers the surface, iframes included, and previews the zone),
+and onto its middle moves into that group; the tab context menu splits right or down without
+dragging. A group whose last tab closes or leaves closes, and `reconcileCenterLayout` fits the
+layout to the open tabs after every change. 대화 cannot be closed. The composer stays below every
+group, shared as before. The center tabs belong to a session (`lib/centerTabGroups.ts`): the
+documents, reference articles, DAT 위키 and 사운드 tabs a session opened and its group layout form
+its tab group, and selecting another session (a sidebar pick or a focused pane) swaps the whole
+group. Groups persist per project in localStorage (`eud-agent.centerTabs/2:<projectPath>`; a
+project without that key is read once from `/1` as one group per session, and `/1` is kept),
+dropping deleted sessions and files that no longer exist. In the focused group Alt+1..8 picks a
+tab by position, Alt+9 the last, Ctrl+PageUp/PageDown cycle with wrap-around, Ctrl+W closes, and a
+middle click closes a tab; Ctrl+Alt+Arrow focuses the neighbouring group.
 
 Active workers list beneath their parent in independently collapsible sidebar lists. Disclosure
 does not change conversation focus; matching search opens its parent group. On a transition out of

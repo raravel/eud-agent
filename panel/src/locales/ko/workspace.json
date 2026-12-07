@@ -7,7 +7,12 @@
     "documentTab": "{{label}} 문서 탭",
     "closeTab": "{{label}} 탭 닫기",
     "closeTabTitle": "탭 닫기 (Ctrl+W)",
-    "closeAll": "모두 닫기"
+    "closeAll": "모두 닫기",
+    "splitRight": "오른쪽으로 분할",
+    "splitDown": "아래로 분할",
+    "close": "닫기",
+    "groupLabel": "탭 그룹 {{index}}",
+    "dropHint": "여기에 놓아 탭을 옮기거나 가장자리에 놓아 분할"
   },
   "gitConsent": {
     "title": "이 프로젝트의 git 기록에 커밋해도 될까요?",

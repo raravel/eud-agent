@@ -67,10 +67,25 @@ import {
 } from "@/lib/steer";
 import { ConnectionNotice } from "@/components/ConnectionNotice";
 import {
-  DocumentTabStrip,
   type DocumentTab,
   type DocumentTabId,
 } from "@/components/DocumentTabStrip";
+import { CenterGroupView } from "@/components/CenterGroupView";
+import {
+  activateCenterTab,
+  canSplitWithCenterTab,
+  centerFocusKey,
+  centerGroupNeighbor,
+  centerGroups,
+  focusCenterGroup,
+  focusedCenterGroup,
+  moveCenterTab,
+  reconcileCenterLayout,
+  singleCenterLayout,
+  visibleCenterTabs,
+  type CenterLayout,
+  type CenterNode,
+} from "@/lib/centerLayout";
 import {
   centerTabForKey,
   emptyCenterTabGroup,
@@ -716,7 +731,20 @@ export default function App() {
   const datWikiLoadingRef = useRef(false);
   const [referenceTabs, setReferenceTabs] = useState<string[]>([]);
   const [referenceStates, setReferenceStates] = useState<Record<string, ReferenceTabState>>({});
-  const [activeCenterTab, setActiveCenterTab] = useState<DocumentTabId>("chat");
+  // The center column's editor groups: every open tab lives in one group,
+  // and the focused group's active tab is `activeCenterTab`.
+  const [centerLayoutState, setCenterLayout] = useState<CenterLayout>(() => singleCenterLayout());
+  const activeCenterTab: DocumentTabId = focusedCenterGroup(centerLayoutState).active;
+  const chatVisible = useMemo(
+    () => visibleCenterTabs(centerLayoutState).has("chat"),
+    [centerLayoutState],
+  );
+  // Shows a tab: its group takes focus, and a tab no group holds yet opens
+  // in the focused group.
+  const setActiveCenterTab = useCallback((id: DocumentTabId) => {
+    setCenterLayout((layout) => activateCenterTab(layout, id));
+  }, []);
+  const [draggingCenterTab, setDraggingCenterTab] = useState<DocumentTabId | null>(null);
   // Each session keeps its own center tab group. The state above is the
   // group of `tabGroupOwnerRef` (the selected session once the swap effect
   // ran); the other sessions' groups wait in `tabGroupsRef`.
@@ -963,7 +991,7 @@ export default function App() {
     setWorkspaceError(null);
     setOpenDocumentTabs([]);
     setDocumentStates({});
-    setActiveCenterTab("chat");
+    setCenterLayout(singleCenterLayout());
     setEditDraft(null);
     bumpSessions();
   }, [bumpSessions, projectStore]);
@@ -2695,7 +2723,7 @@ export default function App() {
 
   // Alt+Arrow moves focus to the neighbouring pane.
   useEffect(() => {
-    if (!paneTree || paneTree.kind === "leaf" || activeCenterTab !== "chat") return;
+    if (!paneTree || paneTree.kind === "leaf" || !chatVisible) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || !event.altKey) return;
       if (event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -2708,7 +2736,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeCenterTab, handleSessionSelect, paneTree]);
+  }, [chatVisible, handleSessionSelect, paneTree]);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -3541,79 +3569,39 @@ export default function App() {
     [loadReferenceArticle, referenceStates],
   );
 
-  const closeDocumentTab = useCallback(
-    (id: DocumentTabId) => {
-      if (id === "chat") return;
-      if (id.startsWith(REFERENCE_TAB_PREFIX)) {
-        const index = referenceTabs.indexOf(id);
-        const next = referenceTabs.filter((tab) => tab !== id);
-        setReferenceTabs(next);
-        setReferenceStates((current) => {
-          if (!(id in current)) return current;
-          const rest = { ...current };
-          delete rest[id];
-          return rest;
-        });
-        if (activeCenterTab === id) {
-          setActiveCenterTab(
-            next[index] ?? next[index - 1] ?? openDocumentTabs[openDocumentTabs.length - 1] ?? "chat",
-          );
-        }
-        return;
+  // Closes center tabs wherever they sit; their groups pick the neighbour
+  // to show, and a group left empty closes (see reconcileCenterLayout).
+  const closeCenterTabs = useCallback((ids: readonly DocumentTabId[]) => {
+    const closing = new Set(ids.filter((id) => id !== "chat"));
+    if (closing.size === 0) return;
+    const omit = <T,>(current: Record<string, T>): Record<string, T> => {
+      if (!Object.keys(current).some((key) => closing.has(key))) return current;
+      const rest = { ...current };
+      for (const key of closing) delete rest[key];
+      return rest;
+    };
+    setOpenDocumentTabs((current) =>
+      current.some((path) => closing.has(path)) ? current.filter((path) => !closing.has(path)) : current,
+    );
+    setDocumentStates(omit);
+    setReferenceTabs((current) =>
+      current.some((id) => closing.has(id)) ? current.filter((id) => !closing.has(id)) : current,
+    );
+    setReferenceStates(omit);
+    if (closing.has(SOUND_TAB_ID)) setSoundTabOpen(false);
+    if (closing.has(DAT_WIKI_TAB_ID)) setDatWikiTabOpen(false);
+    if (closing.has(PLAN_TAB_ID)) {
+      const sessionId = selectedSessionIdRef.current;
+      if (sessionId !== null) {
+        setPlanTabHidden((current) => new Set(current).add(sessionId));
       }
-      if (id === SOUND_TAB_ID) {
-        setSoundTabOpen(false);
-        if (activeCenterTab === SOUND_TAB_ID) {
-          setActiveCenterTab(openDocumentTabs[openDocumentTabs.length - 1] ?? "chat");
-        }
-        return;
-      }
-      if (id === DAT_WIKI_TAB_ID) {
-        setDatWikiTabOpen(false);
-        if (activeCenterTab === DAT_WIKI_TAB_ID) {
-          setActiveCenterTab(openDocumentTabs[openDocumentTabs.length - 1] ?? "chat");
-        }
-        return;
-      }
-      if (id === PLAN_TAB_ID) {
-        const sessionId = selectedSessionIdRef.current;
-        if (sessionId !== null) {
-          setPlanTabHidden((current) => new Set(current).add(sessionId));
-        }
-        if (activeCenterTab === PLAN_TAB_ID) {
-          setActiveCenterTab(openDocumentTabs[openDocumentTabs.length - 1] ?? "chat");
-        }
-        return;
-      }
-      const index = openDocumentTabs.indexOf(id);
-      if (index !== -1) {
-        const next = openDocumentTabs.filter((path) => path !== id);
-        setOpenDocumentTabs(next);
-        if (activeCenterTab === id) {
-          setActiveCenterTab(next[index] ?? next[index - 1] ?? "chat");
-        }
-      }
-      setDocumentStates((current) => {
-        if (!(id in current)) return current;
-        const next = { ...current };
-        delete next[id];
-        return next;
-      });
-    },
-    [activeCenterTab, openDocumentTabs, referenceTabs],
-  );
-
-  const closeAllDocumentTabs = useCallback(() => {
-    setOpenDocumentTabs([]);
-    setDocumentStates({});
-    setReferenceTabs([]);
-    setReferenceStates({});
-    const sessionId = selectedSessionIdRef.current;
-    if (sessionId !== null) {
-      setPlanTabHidden((current) => new Set(current).add(sessionId));
     }
-    setActiveCenterTab("chat");
   }, []);
+
+  const closeDocumentTab = useCallback(
+    (id: DocumentTabId) => closeCenterTabs([id]),
+    [closeCenterTabs],
+  );
 
   // Ctrl+W closes the active document tab (the pinned conversation tab stays).
   useEffect(() => {
@@ -3668,14 +3656,6 @@ export default function App() {
       const nextTabs = openDocumentTabs.filter(retained);
       if (nextTabs.length !== openDocumentTabs.length) {
         setOpenDocumentTabs(nextTabs);
-        if (
-          activeCenterTab !== "chat" &&
-          activeCenterTab !== PLAN_TAB_ID &&
-          !activeCenterTab.startsWith(REFERENCE_TAB_PREFIX) &&
-          !retained(activeCenterTab)
-        ) {
-          setActiveCenterTab(nextTabs[0] ?? "chat");
-        }
       }
       for (const path of nextTabs) {
         void loadDocumentTab(data.workspaceId, path);
@@ -3685,7 +3665,7 @@ export default function App() {
     } finally {
       setWorkspaceLoading(false);
     }
-  }, [activeCenterTab, loadDocumentTab, openDocumentTabs]);
+  }, [loadDocumentTab, openDocumentTabs]);
 
   // The live tab state as the selected session's group.
   const liveTabGroup = useCallback(
@@ -3698,8 +3678,17 @@ export default function App() {
       datWiki: datWikiTabOpen,
       sounds: soundTabOpen,
       active: activeCenterTab,
+      layout: centerLayoutState,
     }),
-    [activeCenterTab, datWikiTabOpen, openDocumentTabs, referenceStates, referenceTabs, soundTabOpen],
+    [
+      activeCenterTab,
+      centerLayoutState,
+      datWikiTabOpen,
+      openDocumentTabs,
+      referenceStates,
+      referenceTabs,
+      soundTabOpen,
+    ],
   );
   const liveTabGroupRef = useRef(liveTabGroup);
   liveTabGroupRef.current = liveTabGroup;
@@ -3723,7 +3712,17 @@ export default function App() {
     setReferenceTabs(group.references.map((reference) => reference.id));
     setDatWikiTabOpen(group.datWiki);
     setSoundTabOpen(group.sounds);
-    setActiveCenterTab(group.active);
+    // A group stored before editor groups keeps the single strip's order.
+    setCenterLayout(
+      group.layout ??
+        singleCenterLayout(group.active, [
+          "chat",
+          ...documents,
+          ...group.references.map((reference) => reference.id),
+          ...(group.datWiki ? [DAT_WIKI_TAB_ID] : []),
+          ...(group.sounds ? [SOUND_TAB_ID] : []),
+        ]),
+    );
     for (const reference of group.references) {
       if (!referenceStates[reference.id]) {
         loadReferenceArticle(reference.id, reference.hitId, reference.title);
@@ -3857,7 +3856,7 @@ export default function App() {
 
   const soundsVisible =
     (projectSidebarOpen && projectPanelTab === "sound") ||
-    (soundTabOpen && activeCenterTab === SOUND_TAB_ID);
+    (soundTabOpen && visibleCenterTabs(centerLayoutState).has(SOUND_TAB_ID));
   const soundStamp = sounds?.stamp ?? null;
   useEffect(() => {
     if (!soundsVisible || soundStamp === null) return;
@@ -3912,7 +3911,7 @@ export default function App() {
       setDocumentStates({});
       setReferenceTabs([]);
       setDatWikiTabOpen(false);
-      setActiveCenterTab("chat");
+      setCenterLayout(singleCenterLayout());
       tabGroupsRef.current = projectIdentity ? loadCenterTabGroups(projectIdentity) : {};
       tabGroupOwnerRef.current = null;
       setTabGroupsVersion((version) => version + 1);
@@ -4093,19 +4092,51 @@ export default function App() {
       referenceTabs,
     ],
   );
-  const handleCenterTabSelect = useCallback((id: DocumentTabId) => {
-    setActiveCenterTab(id);
-  }, []);
-  // A restored group can name a tab that is gone (its plan was cleared).
+  // The layout fitted to the open tabs: closed tabs leave their groups,
+  // new ones join the focused group, empty groups close. The fitted layout
+  // is written back so the stored one never names a closed tab.
+  const centerLayout = useMemo(
+    () => reconcileCenterLayout(centerLayoutState, documentTabs.map((tab) => tab.id)),
+    [centerLayoutState, documentTabs],
+  );
+  // Functional: a session swap in the same commit replaces the layout first,
+  // and this render's fit of the previous one must not overwrite it.
   useEffect(() => {
-    if (!documentTabs.some((tab) => tab.id === activeCenterTab)) setActiveCenterTab("chat");
-  }, [activeCenterTab, documentTabs]);
-  // Alt+1..8 / Alt+9 (last) pick a center tab; Ctrl+PageUp/PageDown cycle.
+    if (centerLayout === centerLayoutState) return;
+    setCenterLayout((current) => (current === centerLayoutState ? centerLayout : current));
+  }, [centerLayout, centerLayoutState]);
+  // A dragged tab that closes mid-drag never fires its dragend.
+  useEffect(() => {
+    if (draggingCenterTab !== null && !documentTabs.some((tab) => tab.id === draggingCenterTab)) {
+      setDraggingCenterTab(null);
+    }
+  }, [documentTabs, draggingCenterTab]);
+  // A drag that ends anywhere (dropped outside, or Escape) ends the drop layers.
+  useEffect(() => {
+    if (draggingCenterTab === null) return;
+    const end = () => setDraggingCenterTab(null);
+    window.addEventListener("dragend", end);
+    window.addEventListener("drop", end);
+    return () => {
+      window.removeEventListener("dragend", end);
+      window.removeEventListener("drop", end);
+    };
+  }, [draggingCenterTab]);
+  // Alt+1..8 / Alt+9 (last) pick a tab of the focused group;
+  // Ctrl+PageUp/PageDown cycle it; Ctrl+Alt+Arrow focuses the next group.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      const direction = centerFocusKey(event);
+      if (direction !== null) {
+        const neighbor = centerGroupNeighbor(centerLayout, direction);
+        if (!neighbor) return;
+        event.preventDefault();
+        setCenterLayout((layout) => focusCenterGroup(layout, neighbor.id));
+        return;
+      }
       const next = centerTabForKey(
         event,
-        documentTabs.map((tab) => tab.id),
+        focusedCenterGroup(centerLayout).tabs,
         activeCenterTab,
       );
       if (next === null) return;
@@ -4114,7 +4145,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeCenterTab, documentTabs]);
+  }, [activeCenterTab, centerLayout, setActiveCenterTab]);
   const showPlanTab = useCallback(() => {
     const sessionId = selectedSessionIdRef.current;
     if (sessionId !== null) {
@@ -4141,13 +4172,8 @@ export default function App() {
     showPlanTab();
   }, [selectedPlan, selectedSessionId, showPlanTab]);
 
-  // When the plan clears (the next request starts) while its tab is active,
-  // fall back to the conversation.
-  useEffect(() => {
-    if (planTabVisible) return;
-    if (activeCenterTab !== PLAN_TAB_ID) return;
-    setActiveCenterTab("chat");
-  }, [activeCenterTab, planTabVisible]);
+  // When the plan clears (the next request starts) its tab leaves its group,
+  // which shows a neighbour (reconcileCenterLayout).
   // Without a project, the launcher is where one is chosen; the setup screen
   // only covers euddraft, assets and the provider.
   const launcherForced =
@@ -4306,6 +4332,250 @@ export default function App() {
   }
 
   const paneCount = paneTree ? paneLeaves(paneTree).length : 0;
+  // The surface of one center tab, shown while it is its group's active tab.
+  const renderCenterPanel = (id: DocumentTabId, visible: boolean, groupActive: DocumentTabId): ReactNode => {
+    const panelClass = visible ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" : "hidden";
+    if (id === "chat") {
+      return (
+        <div
+          key="chat"
+          id="document-panel-chat"
+          role="tabpanel"
+          aria-labelledby="document-tab-chat"
+          className={
+            visible
+              ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+              : "hidden"
+          }
+        >
+        <TooltipProvider delayDuration={300}>
+        <WorkspacePathProvider
+          files={workspaceData?.files ?? NO_WORKSPACE_FILES}
+          projectRoot={activeProjectPath}
+          onOpen={openDocumentTab}
+        >
+          {paneTree ? (
+            <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+              {renderPaneNode(paneTree)}
+            </div>
+          ) : (
+            <ConversationLog
+              key={selectedSessionId ?? "no-session"}
+              log={state.log}
+              phase={state.phase}
+              turn={state.turn}
+              pendingSteers={state.pendingSteers}
+              ragLoading={state.rag === "loading"}
+              onSuggestion={handleSuggestion}
+              suggestionsEnabled={state.canSend && !messageActionBusy}
+            />
+          )}
+        </WorkspacePathProvider>
+        </TooltipProvider>
+
+
+        {selectedPlan && state.phase === "plan_review" && (
+          <div
+            data-testid="plan-review-notice"
+            className="flex shrink-0 items-center gap-3 border-t border-border bg-card/30 px-4 py-2 text-xs"
+          >
+            <ClipboardList
+              className="size-4 shrink-0 text-primary"
+              aria-hidden="true"
+            />
+            <span role="status" className="min-w-0 flex-1 text-foreground">
+              {i18n.t("app.plan.awaiting", { revision: selectedPlan.revision })}
+            </span>
+            {!visibleTabs.has(PLAN_TAB_ID) && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-8"
+                onClick={showPlanTab}
+              >
+                {i18n.t("app.plan.show")}
+              </Button>
+            )}
+          </div>
+        )}
+
+        {projectState.hasProject && repoState?.tracked === true && (
+          <GitHistoryView
+            revision={historyRevision}
+            open={historyOpen}
+            onOpenChange={setHistoryOpen}
+            loadLog={loadGitLog}
+            loadDetail={loadGitCommitDetail}
+            revert={runGitRevert}
+          />
+        )}
+
+        </div>
+      );
+    }
+    if (id === PLAN_TAB_ID) {
+      if (!planTabVisible || !selectedPlan) return null;
+      return (
+        <div
+          key={id}
+          id={`document-panel-${PLAN_TAB_ID}`}
+          role="tabpanel"
+          aria-labelledby={`document-tab-${PLAN_TAB_ID}`}
+          className={panelClass}
+        >
+          <PlanView
+            plan={selectedPlan}
+            reviewable={state.phase === "plan_review"}
+            pending={messageActionBusy}
+            onApprove={handlePlanApprove}
+          />
+        </div>
+      );
+    }
+    if (id.startsWith(REFERENCE_TAB_PREFIX)) {
+      const reference = referenceStates[id];
+      return (
+        <div
+          key={id}
+          id={`document-panel-${id}`}
+          role="tabpanel"
+          aria-labelledby={`document-tab-${id}`}
+          className={panelClass}
+        >
+          <ReferenceDocument
+            title={reference?.title ?? i18n.t("app.tabs.reference")}
+            article={reference?.article ?? null}
+            loading={reference?.loading ?? false}
+            error={
+              reference
+                ? reference.error
+                : i18n.t("app.reference.notFound")
+            }
+            onOpenLink={openExternalLink}
+          />
+        </div>
+      );
+    }
+    if (id === SOUND_TAB_ID) {
+      return (
+        <div
+          key={id}
+          id={`document-panel-${SOUND_TAB_ID}`}
+          role="tabpanel"
+          aria-labelledby={`document-tab-${SOUND_TAB_ID}`}
+          className={panelClass}
+        >
+          <SoundView
+            list={sounds}
+            loading={soundsLoading}
+            error={soundsError}
+            onRefresh={() => void loadSounds()}
+            focus={soundFocus}
+          />
+        </div>
+      );
+    }
+    if (id === DAT_WIKI_TAB_ID) {
+      return (
+        <div
+          key={id}
+          id={`document-panel-${DAT_WIKI_TAB_ID}`}
+          role="tabpanel"
+          aria-labelledby={`document-tab-${DAT_WIKI_TAB_ID}`}
+          className={panelClass}
+        >
+          <DatWikiView
+            schema={datWiki}
+            loading={datWikiLoading}
+            error={datWikiError}
+            onRetry={() => void loadDatWikiSchema()}
+            focus={datWikiFocus}
+          />
+        </div>
+      );
+    }
+    // Documents mount only while their group shows something other than the
+    // conversation, as the single strip did.
+    if (!workspaceData || groupActive === "chat") return null;
+    const documentState = documentStates[id] ?? {
+      content: null,
+      loading: false,
+      error: i18n.t("app.document.notFound"),
+      notice: null,
+    };
+    return (
+      <div
+        key={id}
+        id={`document-panel-${id}`}
+        role="tabpanel"
+        aria-labelledby={`document-tab-${id}`}
+        className={panelClass}
+      >
+        <WorkspaceDocument
+          workspace={workspaceData}
+          path={id}
+          file={workspaceData.files.find((file) => file.path === id) ?? null}
+          active={visible}
+          content={documentState.content}
+          loading={documentState.loading}
+          error={documentState.error}
+          notice={documentState.notice}
+          revealLine={documentReveals[id] ?? null}
+          onSelect={openDocumentTab}
+          onOpenLink={openExternalLink}
+        />
+      </div>
+    );
+  };
+
+  const visibleTabs = visibleCenterTabs(centerLayout);
+  const centerTabsById = new Map(documentTabs.map((tab) => [tab.id, tab]));
+  const centerGroupList = centerGroups(centerLayout.root);
+  const renderCenterNode = (node: CenterNode): ReactNode => {
+    if (node.kind === "split") {
+      return <PaneSplitView key={node.id} split={node} renderNode={renderCenterNode} />;
+    }
+    const dropOn = (apply: (layout: CenterLayout, tab: DocumentTabId) => CenterLayout) => {
+      const tab = draggingCenterTab;
+      setDraggingCenterTab(null);
+      if (tab !== null) setCenterLayout((layout) => apply(layout, tab));
+    };
+    return (
+      <CenterGroupView
+        key={node.id}
+        groupId={node.id}
+        index={centerGroupList.indexOf(node) + 1}
+        focused={node.id === centerLayout.focused}
+        tabs={node.tabs.flatMap((id) => centerTabsById.get(id) ?? [])}
+        activeTab={node.active}
+        onSelect={setActiveCenterTab}
+        onClose={closeDocumentTab}
+        onCloseAll={() => closeCenterTabs(node.tabs)}
+        draggingTab={draggingCenterTab}
+        onTabDragStart={setDraggingCenterTab}
+        onTabDragEnd={() => setDraggingCenterTab(null)}
+        onTabDrop={(_tab, index) =>
+          dropOn((layout, tab) => moveCenterTab(layout, tab, node.id, "center", index))
+        }
+        canSplit={(tab) => canSplitWithCenterTab(centerLayout, tab, node.id)}
+        onSplit={(tab, side) =>
+          setCenterLayout((layout) =>
+            moveCenterTab(layout, tab, node.id, side === "right" ? "right" : "bottom"),
+          )
+        }
+        canSplitHere={
+          draggingCenterTab !== null &&
+          canSplitWithCenterTab(centerLayout, draggingCenterTab, node.id)
+        }
+        onFocus={() => setCenterLayout((layout) => focusCenterGroup(layout, node.id))}
+        onZoneDrop={(zone) => dropOn((layout, tab) => moveCenterTab(layout, tab, node.id, zone))}
+      >
+        {node.tabs.map((id) => renderCenterPanel(id, id === node.active, node.active))}
+      </CenterGroupView>
+    );
+  };
+
   const renderPaneNode = (node: PaneNode): ReactNode => {
     if (node.kind === "split") {
       return <PaneSplitView key={node.id} split={node} renderNode={renderPaneNode} />;
@@ -4542,220 +4812,9 @@ export default function App() {
         )}
         {!projectState.projectAvailable && <ConnectionNotice />}
 
-        <DocumentTabStrip
-          tabs={documentTabs}
-          activeTab={activeCenterTab}
-          onSelect={handleCenterTabSelect}
-          onClose={closeDocumentTab}
-          onCloseAll={closeAllDocumentTabs}
-        />
-
-        <div
-          id="document-panel-chat"
-          role="tabpanel"
-          aria-labelledby="document-tab-chat"
-          className={
-            activeCenterTab === "chat"
-              ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-              : "hidden"
-          }
-        >
-        <TooltipProvider delayDuration={300}>
-        <WorkspacePathProvider
-          files={workspaceData?.files ?? NO_WORKSPACE_FILES}
-          projectRoot={activeProjectPath}
-          onOpen={openDocumentTab}
-        >
-          {paneTree ? (
-            <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-              {renderPaneNode(paneTree)}
-            </div>
-          ) : (
-            <ConversationLog
-              key={selectedSessionId ?? "no-session"}
-              log={state.log}
-              phase={state.phase}
-              turn={state.turn}
-              pendingSteers={state.pendingSteers}
-              ragLoading={state.rag === "loading"}
-              onSuggestion={handleSuggestion}
-              suggestionsEnabled={state.canSend && !messageActionBusy}
-            />
-          )}
-        </WorkspacePathProvider>
-        </TooltipProvider>
-
-
-        {selectedPlan && state.phase === "plan_review" && (
-          <div
-            data-testid="plan-review-notice"
-            className="flex shrink-0 items-center gap-3 border-t border-border bg-card/30 px-4 py-2 text-xs"
-          >
-            <ClipboardList
-              className="size-4 shrink-0 text-primary"
-              aria-hidden="true"
-            />
-            <span role="status" className="min-w-0 flex-1 text-foreground">
-              {i18n.t("app.plan.awaiting", { revision: selectedPlan.revision })}
-            </span>
-            {activeCenterTab !== PLAN_TAB_ID && (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="h-8"
-                onClick={showPlanTab}
-              >
-                {i18n.t("app.plan.show")}
-              </Button>
-            )}
-          </div>
-        )}
-
-        {projectState.hasProject && repoState?.tracked === true && (
-          <GitHistoryView
-            revision={historyRevision}
-            open={historyOpen}
-            onOpenChange={setHistoryOpen}
-            loadLog={loadGitLog}
-            loadDetail={loadGitCommitDetail}
-            revert={runGitRevert}
-          />
-        )}
-
+        <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+          {renderCenterNode(centerLayout.root)}
         </div>
-
-        {planTabVisible && selectedPlan && (
-          <div
-            id={`document-panel-${PLAN_TAB_ID}`}
-            role="tabpanel"
-            aria-labelledby={`document-tab-${PLAN_TAB_ID}`}
-            className={
-              activeCenterTab === PLAN_TAB_ID
-                ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-                : "hidden"
-            }
-          >
-            <PlanView
-              plan={selectedPlan}
-              reviewable={state.phase === "plan_review"}
-              pending={messageActionBusy}
-              onApprove={handlePlanApprove}
-            />
-          </div>
-        )}
-
-        {activeCenterTab !== "chat" &&
-          workspaceData &&
-          openDocumentTabs.map((path) => {
-            const documentState = documentStates[path] ?? {
-              content: null,
-              loading: false,
-              error: i18n.t("app.document.notFound"),
-              notice: null,
-            };
-            return (
-              <div
-                key={path}
-                id={`document-panel-${path}`}
-                role="tabpanel"
-                aria-labelledby={`document-tab-${path}`}
-                className={
-                  activeCenterTab === path
-                    ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-                    : "hidden"
-                }
-              >
-                <WorkspaceDocument
-                  workspace={workspaceData}
-                  path={path}
-                  file={
-                    workspaceData.files.find((file) => file.path === path) ??
-                    null
-                  }
-                  active={activeCenterTab === path}
-                  content={documentState.content}
-                  loading={documentState.loading}
-                  error={documentState.error}
-                  notice={documentState.notice}
-                  revealLine={documentReveals[path] ?? null}
-                  onSelect={openDocumentTab}
-                  onOpenLink={openExternalLink}
-                />
-              </div>
-            );
-          })}
-
-        {referenceTabs.map((id) => {
-          const reference = referenceStates[id];
-          return (
-            <div
-              key={id}
-              id={`document-panel-${id}`}
-              role="tabpanel"
-              aria-labelledby={`document-tab-${id}`}
-              className={
-                activeCenterTab === id
-                  ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-                  : "hidden"
-              }
-            >
-              <ReferenceDocument
-                title={reference?.title ?? i18n.t("app.tabs.reference")}
-                article={reference?.article ?? null}
-                loading={reference?.loading ?? false}
-                error={
-                  reference
-                    ? reference.error
-                    : i18n.t("app.reference.notFound")
-                }
-                onOpenLink={openExternalLink}
-              />
-            </div>
-          );
-        })}
-
-        {soundTabOpen && (
-          <div
-            id={`document-panel-${SOUND_TAB_ID}`}
-            role="tabpanel"
-            aria-labelledby={`document-tab-${SOUND_TAB_ID}`}
-            className={
-              activeCenterTab === SOUND_TAB_ID
-                ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-                : "hidden"
-            }
-          >
-            <SoundView
-              list={sounds}
-              loading={soundsLoading}
-              error={soundsError}
-              onRefresh={() => void loadSounds()}
-              focus={soundFocus}
-            />
-          </div>
-        )}
-
-        {datWikiTabOpen && (
-          <div
-            id={`document-panel-${DAT_WIKI_TAB_ID}`}
-            role="tabpanel"
-            aria-labelledby={`document-tab-${DAT_WIKI_TAB_ID}`}
-            className={
-              activeCenterTab === DAT_WIKI_TAB_ID
-                ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-                : "hidden"
-            }
-          >
-            <DatWikiView
-              schema={datWiki}
-              loading={datWikiLoading}
-              error={datWikiError}
-              onRetry={() => void loadDatWikiSchema()}
-              focus={datWikiFocus}
-            />
-          </div>
-        )}
 
         {/* The prompt is shared under every center tab: plan feedback, questions
             about an open report, and ordinary chat all enter here. */}
