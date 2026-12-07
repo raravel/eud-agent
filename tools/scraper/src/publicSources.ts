@@ -7,6 +7,16 @@ import {
   type CorpusJsonRow,
   writeCorpusJsonlAtomic
 } from "./corpusWriter.js";
+import {
+  buildScrUmsRows,
+  SCR_UMS_COMMIT,
+  SCR_UMS_FILES,
+  SCR_UMS_PERMISSION,
+  SCR_UMS_SITE,
+  SCR_UMS_SLUG,
+  SCR_UMS_SOURCE,
+  type ScrUmsFile
+} from "./scrUmsReference.js";
 
 const SCR_SOURCE = "scrmapdocs_en.jsonl";
 const EUDPLIB_API_SOURCE = "eudplib_api.jsonl";
@@ -201,11 +211,25 @@ type EudBookSearchIndex = {
 
 export async function syncPublicSources(
   outputDir = corpusOutputDir,
-  selection: "all" | "eudtools" = "all"
+  selection: "all" | "eudtools" | "scr-ums" = "all"
 ): Promise<PublicSyncSummary[]> {
   const tempRoot = await mkdtemp(join(tmpdir(), "eud-agent-upstream-"));
 
   try {
+    const scrUms = await clonePinnedBareSnapshot(
+      SCR_UMS_SLUG, SCR_UMS_COMMIT, tempRoot, "scr-ums.git"
+    );
+    const scrUmsFiles = Object.fromEntries(await Promise.all(
+      SCR_UMS_FILES.map(async (path) => [path, await readSnapshotBlob(scrUms, path)])
+    )) as Record<ScrUmsFile, string>;
+    const scrUmsOutput: [string, CorpusJsonRow[], string] = [
+      SCR_UMS_SOURCE, buildScrUmsRows(scrUmsFiles, scrUms.commit), scrUms.commit
+    ];
+    if (selection === "scr-ums") {
+      await writeCorpusJsonlAtomic(join(outputDir, SCR_UMS_SOURCE), scrUmsOutput[1]);
+      await writeThirdPartyNotices(outputDir, []);
+      return [{ outputFile: SCR_UMS_SOURCE, rows: scrUmsOutput[1].length, commit: scrUms.commit }];
+    }
     const eudtools = await clonePinnedBareSnapshot(
       "Ar3sgice/eudtools", EUDTOOLS_COMMIT, tempRoot, "eudtools.git"
     );
@@ -242,7 +266,8 @@ export async function syncPublicSources(
       [EUDPLIB_EXAMPLE_SOURCE, exampleRows, eudplib.commit],
       [EUD_BOOK_SOURCE, eudBookRows, eudBook.commit],
       [EDITOR_SOURCE, editorRows, editor.commit],
-      ...eudtoolsOutputs
+      ...eudtoolsOutputs,
+      scrUmsOutput
     ];
 
     for (const [fileName, rows] of outputs) {
@@ -1304,12 +1329,14 @@ async function writeThirdPartyNotices(
   const noticePath = join(outputDir, "THIRD_PARTY_NOTICES.txt");
   const marker = "================================================================================\nAr3sgice/eudtools @ ";
   if (!snapshots.length) {
-    // Selective refresh must retain notices for the seven untouched corpora.
+    // Selective refresh must retain notices for the untouched corpora.
     // A missing notice is an error, never permission to silently discard attribution.
+    // Both pinned sections are rewritten below from constants, so both are dropped here.
     const existing = stripBom(await readFile(noticePath, "utf8"));
     const separator = `\n\n${"=".repeat(80)}\n`;
     const retained = existing.split(separator)
-      .filter((section) => !section.startsWith("Ar3sgice/eudtools @ "))
+      .filter((section) => !section.startsWith("Ar3sgice/eudtools @ ")
+        && !section.startsWith(`${SCR_UMS_SLUG} @ `))
       .join(separator).trimEnd();
     sections.splice(0, sections.length, retained);
   }
@@ -1331,6 +1358,19 @@ async function writeThirdPartyNotices(
     "Images, binaries, JavaScript sources, EUDDB and other wiki pages are not index inputs.",
     "Original English excerpts and separately labeled Korean editorial context are retained.",
     "Legacy examples and experimental/version-dependent claims are not current verified authoring APIs."
+  ].join("\n"));
+  sections.push([
+    "================================================================================",
+    `${SCR_UMS_SLUG} @ ${SCR_UMS_COMMIT}`,
+    "Original author: eudtrg (SCR UMS Reference)",
+    `https://github.com/${SCR_UMS_SLUG}`,
+    SCR_UMS_SITE,
+    "--------------------------------------------------------------------------------",
+    SCR_UMS_PERMISSION,
+    "No upstream license text is supplied for this snapshot; no MIT or other license is inferred.",
+    "Selected Korean data files (only these five):",
+    ...SCR_UMS_FILES.map((path) => `  ${path}`),
+    "English duplicates (data/en/*), dat.json, tbl.json, colors.json and the site's scripts are not index inputs."
   ].join("\n"));
 
   await writeTextAtomic(

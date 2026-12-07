@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 const EMBED_DIM: usize = 1024;
 const INDEX_MAGIC: &[u8; 4] = b"ERAG";
 const INDEX_VERSION: u32 = 2;
-const INPUT_FILES: [&str; 9] = [
+const INPUT_FILES: [&str; 10] = [
     "articles.jsonl",
     "eud_book.jsonl",
     "cafebook.jsonl",
@@ -30,6 +30,7 @@ const INPUT_FILES: [&str; 9] = [
     "eud_editor_schema.jsonl",
     "eudtools_wiki.jsonl",
     "eudtools_reference.jsonl",
+    "scr_ums_reference.jsonl",
 ];
 // The int8 BGEM3Q model's embeddings are batch-size-dependent (measured:
 // batch 64 drifts cosine to ~0.98 vs batch 16), so this default MUST stay
@@ -211,7 +212,7 @@ fn read_corpus(corpus_dir: &Path) -> Result<Vec<CorpusDoc>> {
 ///
 /// | `eud_book`, `cafebook`, `scrmapdocs_en`, `eudplib_*`,           | 3    | primary reference  |
 /// | `eud_editor_schema`                                            |      |                    |
-/// | `eudtools_wiki`, `eudtools_reference`                          | 2    | curated technical |
+/// | `eudtools_wiki`, `eudtools_reference`, `scr_ums_reference`     | 2    | curated technical |
 /// | `board_강좌팁`, `board_연구칼럼`                                | 2    | lecture / research |
 /// | `eudtools_wiki_experimental`                                   | 1    | experimental      |
 /// | `board_유틸리티툴`, `board_Lua자료실`, `user_*`                  | 1    | general            |
@@ -228,7 +229,8 @@ fn tier_level_for_source(source: &str) -> u8 {
     match stem {
         "eud_book" | "cafebook" | "scrmapdocs_en" | "eudplib_api" | "eudplib_examples"
         | "eud_editor_schema" => 3,
-        "eudtools_wiki" | "eudtools_reference" | "board_강좌팁" | "board_연구칼럼" => 2,
+        "eudtools_wiki" | "eudtools_reference" | "scr_ums_reference" | "board_강좌팁"
+        | "board_연구칼럼" => 2,
         "eudtools_wiki_experimental" | "board_유틸리티툴" | "board_Lua자료실" => 1,
         "board_질문답변" => 0,
         _ if stem.starts_with("user_") => 1,
@@ -505,6 +507,7 @@ mod tests {
     fn tier_level_maps_eudtools_sources() {
         assert_eq!(super::tier_level_for_source("eudtools_wiki.jsonl"), 2);
         assert_eq!(super::tier_level_for_source("eudtools_reference.jsonl"), 2);
+        assert_eq!(super::tier_level_for_source("scr_ums_reference.jsonl"), 2);
         assert_eq!(
             super::tier_level_for_source("eudtools_wiki_experimental.jsonl"),
             1
