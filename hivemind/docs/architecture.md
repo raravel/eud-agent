@@ -248,13 +248,22 @@ and never answers `Page.captureScreenshot`. Every tab uses one separate WebView2
 sign-ins are shared by every tab, kept across runs, and never shared with the app windows. A tab
 needs a WebView2 runtime with `ICoreWebView2_18`: the popup and external-scheme guards
 (`cdp::install_page_guards`) are installed before anything loads, and a tab whose guards fail is
-not created. A popup (`on_new_window`) never becomes a window: it opens as a new tab of the
-opener's session only when a person's gesture (`IsUserInitiated`) or a running agent interaction
-opened it, at most three per session in 10 s, and while the session has fewer than ten tabs
-(`PopupGate`; `MAX_TABS_PER_SESSION` also refuses `browser_open`); any other popup is dropped. A
-popup is the agent's only when the opener was `Interacting` (not merely read): it is then checked
-with `validate_agent_url`, runs under the opener's interaction context (including one still in
-its grace), arms script interception before it loads, and leaves its own grace. Tab webviews are
+not created. A popup (`on_new_window`) opens only when a person's gesture (`IsUserInitiated`) or a
+running agent interaction opened it, at most three per session in 10 s, and while the session has
+fewer than ten tabs (`PopupGate`; `MAX_TABS_PER_SESSION` also refuses `browser_open`); any other
+popup is dropped. A popup is the agent's only when the opener was `Interacting` (not merely read):
+it opens as a new tab of the opener's session, is checked with `validate_agent_url`, runs under
+the opener's interaction context (including one still in its grace), arms script interception
+before it loads, and leaves its own grace. A person's popup (user decision 2026-12-02: a "Continue
+with Google" sign-in popup returns its result through `window.opener`, which a tab opened on the
+same URL lacks, so the sign-in never finished) becomes a popup window linked to its opener
+(`open_popup_window`, `NewWindowResponse::Create`): label `browser-popup-<n>` (in no capability),
+the tabs' profile and WebView2 environment, `page_navigation_allowed` on the main frame and, with
+the external-scheme cancel, on every frame (`cdp::install_popup_window_guards`, installed
+synchronously on the UI thread before the popup loads; a guard that fails destroys it), no
+downloads, no popups of its own, at most four open. The agent never sees or drives it, its
+requests are not paused (it is the user's own navigation), it closes itself (`window.close()`),
+by the user, or with the browser window, and `browser_profile_reset` counts it as open. Tab webviews are
 in no capability; only the chrome is (`capabilities/browser.json`, `core:event:default`), and its
 commands (`browser_state`, `browser_activate`, `browser_tab_close`, `browser_user_navigate`,
 `browser_chrome_expand`) refuse any caller but the `browser` webview. A remote page sees the IPC

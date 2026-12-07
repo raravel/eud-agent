@@ -325,8 +325,7 @@ pub async fn install_page_guards(
     webview: &Webview,
     on_popup: impl Fn(String, bool) + Send + 'static,
 ) -> Result<(), String> {
-    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_18;
-    use webview2_com::{LaunchingExternalUriSchemeEventHandler, NewWindowRequestedEventHandler};
+    use webview2_com::NewWindowRequestedEventHandler;
     let (ack, acked) = tokio::sync::oneshot::channel::<Result<(), String>>();
     webview
         .with_webview(move |platform| {
@@ -352,24 +351,8 @@ pub async fn install_page_guards(
                         &mut token,
                     );
                     popups.map_err(|error| format!("popup guard: {error}"))?;
-                    let external = core.cast::<ICoreWebView2_18>().and_then(|core| {
-                        core.add_LaunchingExternalUriScheme(
-                            &LaunchingExternalUriSchemeEventHandler::create(Box::new(|_, args| {
-                                if let Some(args) = args {
-                                    args.SetCancel(true)?;
-                                    let mut uri = PWSTR::null();
-                                    let _ = args.Uri(&mut uri);
-                                    eprintln!(
-                                    "eud-agent: browser refused an external protocol launch: {}",
-                                    take_pwstr(uri)
-                                );
-                                }
-                                Ok(())
-                            })),
-                            &mut token,
-                        )
-                    });
-                    external.map_err(|error| format!("external-scheme guard: {error}"))
+                    cancel_external_schemes(&core)
+                        .map_err(|error| format!("external-scheme guard: {error}"))
                 })()
             };
             let _ = ack.send(installed);
@@ -382,4 +365,80 @@ pub async fn install_page_guards(
         )),
         _ => Err("탭의 보호 장치 설치가 응답하지 않아 탭을 열지 않았습니다. 다시 시도하세요.".to_string()),
     }
+}
+
+/// Cancel every external protocol launch of `core` (`mailto:`, an app's own
+/// scheme), so no page can start an OS handler.
+///
+/// # Safety
+/// Call on the UI thread `core` belongs to.
+unsafe fn cancel_external_schemes(
+    core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
+) -> windows_core::Result<()> {
+    use webview2_com::LaunchingExternalUriSchemeEventHandler;
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_18;
+    let mut token = 0i64;
+    core.cast::<ICoreWebView2_18>()?
+        .add_LaunchingExternalUriScheme(
+            &LaunchingExternalUriSchemeEventHandler::create(Box::new(|_, args| {
+                if let Some(args) = args {
+                    args.SetCancel(true)?;
+                    let mut uri = PWSTR::null();
+                    let _ = args.Uri(&mut uri);
+                    eprintln!(
+                        "eud-agent: browser refused an external protocol launch: {}",
+                        take_pwstr(uri)
+                    );
+                }
+                Ok(())
+            })),
+            &mut token,
+        )
+}
+
+/// Install the guards of a sign-in popup window ([`super::host`]) before the
+/// popup loads anything: external protocol launches are cancelled and every
+/// frame navigation `allowed` refuses is cancelled (the main frame is
+/// already checked by the builder's navigation handler). The popup window is
+/// created on the UI thread inside the opener's new-window handler, where
+/// `with_webview` runs at once; a guard that did not install right then is an
+/// error, and the popup is not shown.
+pub fn install_popup_window_guards(
+    window: &tauri::WebviewWindow,
+    allowed: fn(&tauri::Url) -> bool,
+) -> Result<(), String> {
+    use webview2_com::NavigationStartingEventHandler;
+    let (ack, acked) = std::sync::mpsc::channel::<Result<(), String>>();
+    window
+        .with_webview(move |platform| {
+            // SAFETY: on the UI thread, inside `with_webview`.
+            let installed = unsafe {
+                (|| -> windows_core::Result<()> {
+                    let core = platform.controller().CoreWebView2()?;
+                    cancel_external_schemes(&core)?;
+                    let mut token = 0i64;
+                    core.add_FrameNavigationStarting(
+                        &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                            if let Some(args) = args {
+                                let mut uri = PWSTR::null();
+                                args.Uri(&mut uri)?;
+                                let uri = take_pwstr(uri);
+                                let ok = tauri::Url::parse(&uri).is_ok_and(|url| allowed(&url));
+                                if !ok {
+                                    args.SetCancel(true)?;
+                                    eprintln!("eud-agent: browser popup frame refused: {uri}");
+                                }
+                            }
+                            Ok(())
+                        })),
+                        &mut token,
+                    )
+                })()
+            };
+            let _ = ack.send(installed.map_err(|error| error.to_string()));
+        })
+        .map_err(|error| error.to_string())?;
+    acked
+        .try_recv()
+        .map_err(|_| "the popup guards did not install at once".to_string())?
 }
