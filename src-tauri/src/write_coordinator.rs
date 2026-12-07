@@ -7,6 +7,7 @@
 use parking_lot::Mutex;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -98,10 +99,64 @@ impl TxnKey {
     }
 }
 
+/// How often a bounded transaction waiter wakes to check its cancellation.
+const TRANSACTION_WAIT_POLL: Duration = Duration::from_millis(250);
+
+/// One project transaction lock and who holds it.
+#[derive(Default)]
+struct TransactionLock {
+    lock: Mutex<()>,
+    holder: Mutex<Option<(String, Instant)>>,
+}
+
+impl TransactionLock {
+    fn holder(&self) -> Option<TransactionHolder> {
+        self.holder
+            .lock()
+            .as_ref()
+            .map(|(label, since)| TransactionHolder {
+                label: label.clone(),
+                held: since.elapsed(),
+            })
+    }
+}
+
+/// Records the holder for as long as the transaction runs, a panic included.
+struct HolderGuard<'a>(&'a TransactionLock);
+
+impl<'a> HolderGuard<'a> {
+    fn set(lock: &'a TransactionLock, label: String) -> Self {
+        *lock.holder.lock() = Some((label, Instant::now()));
+        Self(lock)
+    }
+}
+
+impl Drop for HolderGuard<'_> {
+    fn drop(&mut self) {
+        *self.0.holder.lock() = None;
+    }
+}
+
+/// The operation holding a project transaction, and for how long.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransactionHolder {
+    pub label: String,
+    pub held: Duration,
+}
+
+/// Why [`ProjectWriteCoordinator::transaction_within`] did not run its operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransactionWaitError {
+    Invalid(String),
+    Cancelled,
+    /// The wait ran out; the holder at that moment, when one was recorded.
+    Busy(Option<TransactionHolder>),
+}
+
 #[derive(Clone)]
 pub struct ProjectWriteCoordinator {
     active: Arc<Mutex<HashMap<String, ActiveWrite>>>,
-    transactions: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
+    transactions: Arc<Mutex<HashMap<String, Arc<TransactionLock>>>>,
     claims: Arc<Mutex<HashMap<String, PathClaim>>>,
     instruction_writes: Arc<Mutex<InstructionWrites>>,
     activity: Arc<dyn Fn(SessionActivityEvent) + Send + Sync>,
@@ -579,25 +634,64 @@ impl ProjectWriteCoordinator {
     ///
     /// Session workspace editing and review stay outside this lock. Callers should
     /// perform all validation before entering and return only after rollback metadata
-    /// and shared bytes have settled.
+    /// and shared bytes have settled. The caller's source location names the holder
+    /// that a bounded waiter ([`Self::transaction_within`]) reports.
+    #[track_caller]
     pub fn transaction<T>(
         &self,
         project_id: &str,
         operation: impl FnOnce() -> T,
     ) -> Result<T, String> {
+        let caller = std::panic::Location::caller();
+        let label = format!("{}:{}", caller.file().replace('\\', "/"), caller.line());
         validate_key(project_id, "project id")?;
-        let project_lock = {
-            let mut transactions = self.transactions.lock();
-            Arc::clone(
-                transactions
-                    .entry(project_id.to_string())
-                    .or_insert_with(|| Arc::new(Mutex::new(()))),
-            )
-        };
-        let _transaction = project_lock.lock();
+        let lock = self.transaction_lock(project_id);
+        let _transaction = lock.lock.lock();
+        let _holder = HolderGuard::set(&lock, label);
         #[cfg(test)]
         self.entered.lock().push(project_id.to_string());
         Ok(operation())
+    }
+
+    /// [`Self::transaction`] for a caller that must not wait without end (an agent
+    /// tool call): waits at most `wait` for the lock, giving up early once
+    /// `cancelled` is true, and runs `operation` as the holder `label`.
+    pub fn transaction_within<T>(
+        &self,
+        project_id: &str,
+        label: &str,
+        wait: Duration,
+        cancelled: impl Fn() -> bool,
+        operation: impl FnOnce() -> T,
+    ) -> Result<T, TransactionWaitError> {
+        validate_key(project_id, "project id").map_err(TransactionWaitError::Invalid)?;
+        let lock = self.transaction_lock(project_id);
+        let started = Instant::now();
+        let _transaction = loop {
+            if cancelled() {
+                return Err(TransactionWaitError::Cancelled);
+            }
+            let remaining = wait.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return Err(TransactionWaitError::Busy(lock.holder()));
+            }
+            if let Some(guard) = lock.lock.try_lock_for(remaining.min(TRANSACTION_WAIT_POLL)) {
+                break guard;
+            }
+        };
+        let _holder = HolderGuard::set(&lock, label.to_string());
+        #[cfg(test)]
+        self.entered.lock().push(project_id.to_string());
+        Ok(operation())
+    }
+
+    fn transaction_lock(&self, project_id: &str) -> Arc<TransactionLock> {
+        let mut transactions = self.transactions.lock();
+        Arc::clone(
+            transactions
+                .entry(project_id.to_string())
+                .or_insert_with(|| Arc::new(TransactionLock::default())),
+        )
     }
 
     fn register(
@@ -740,6 +834,104 @@ mod tests {
             join.join().unwrap();
         }
         assert_eq!(peak.load(Ordering::SeqCst), 1);
+    }
+
+    /// Holds `project`'s transaction on another thread until the returned sender is
+    /// dropped or sent to; returns once the transaction is held.
+    fn hold_transaction(
+        writes: &Arc<ProjectWriteCoordinator>,
+    ) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+        let writes = Arc::clone(writes);
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let join = std::thread::spawn(move || {
+            writes
+                .transaction("project", || {
+                    entered_tx.send(()).unwrap();
+                    let _ = release_rx.recv();
+                })
+                .unwrap();
+        });
+        entered_rx.recv().unwrap();
+        (release_tx, join)
+    }
+
+    #[test]
+    fn a_bounded_wait_gives_up_and_names_the_holder() {
+        let writes = Arc::new(ProjectWriteCoordinator::silent());
+        let (release, join) = hold_transaction(&writes);
+
+        let started = Instant::now();
+        let result = writes.transaction_within(
+            "project",
+            "map_test_run (session s)",
+            Duration::from_millis(300),
+            || false,
+            || unreachable!("the operation must not run while another holds the lock"),
+        );
+
+        assert!(started.elapsed() >= Duration::from_millis(300));
+        let Err(TransactionWaitError::Busy(Some(holder))) = result else {
+            panic!("expected a busy refusal naming the holder, got {result:?}");
+        };
+        assert!(
+            holder.label.contains("src/write_coordinator.rs:"),
+            "{}",
+            holder.label
+        );
+        release.send(()).unwrap();
+        join.join().unwrap();
+    }
+
+    #[test]
+    fn a_bounded_wait_stops_when_cancelled() {
+        let writes = Arc::new(ProjectWriteCoordinator::silent());
+        let (release, join) = hold_transaction(&writes);
+        let cancel_at = Instant::now() + Duration::from_millis(100);
+
+        let started = Instant::now();
+        let result: Result<(), _> = writes.transaction_within(
+            "project",
+            "build_run (session s)",
+            Duration::from_secs(30),
+            || Instant::now() >= cancel_at,
+            || (),
+        );
+
+        assert_eq!(result, Err(TransactionWaitError::Cancelled));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        release.send(()).unwrap();
+        join.join().unwrap();
+    }
+
+    #[test]
+    fn a_bounded_wait_runs_once_the_holder_releases_and_holds_as_its_label() {
+        let writes = Arc::new(ProjectWriteCoordinator::silent());
+        let (release, join) = hold_transaction(&writes);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            release.send(()).unwrap();
+        });
+
+        let inner = Arc::clone(&writes);
+        let seen = writes
+            .transaction_within(
+                "project",
+                "build_run (session s)",
+                Duration::from_secs(30),
+                || false,
+                || {
+                    inner
+                        .transaction_lock("project")
+                        .holder()
+                        .map(|holder| holder.label)
+                },
+            )
+            .unwrap();
+
+        assert_eq!(seen.as_deref(), Some("build_run (session s)"));
+        assert_eq!(writes.transaction_lock("project").holder(), None);
+        join.join().unwrap();
     }
 
     #[test]
