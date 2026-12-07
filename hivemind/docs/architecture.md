@@ -214,6 +214,23 @@ passed expects are dropped). The emulator's parity with
 the real game is not established: a passed test is evidence about the emulator, and `[completion]` still
 names the in-game checks.
 
+Multiplayer (2026-12-08, runner `v0.1.10-eud.3`): a JavaScript test with `// @players N` (2-8, the
+map's first N human slots) or `// @players P1:alice, P3:bob` is played as N separate `LiveGame`s, one
+per human, each with its own local player, joined in one JVM by an in-memory lockstep exchange
+(`LockstepHub`; no latency, loss or drop) and stepped on one thread with one shared `GameData` (each
+game keeps its own unit-finder counter, readable at `0x6BD3D0`). The test file runs in every game's
+script runtime; `test(t)` runs as one generator per game in lockstep, human 1's leading (its `t`
+calls act and are recorded) and the others replaying human 1's results in order, so `game.*` set-up
+applies to every game and a test cannot desync by itself; a copy whose calls differ is `diverged`.
+`t.player(k)` drives and reads human k (input, `chat` written to every game as network chat, `shot`
+as `p<k>-NAME.png`, `text()` of that human's screen); plain `t.*` is human 1. After every frame each
+game's Sync records are compared as the client does; the first mismatch ends the run as runtime
+`desync` (`frame`, `players`, `detail`, one dump per human in `--desync-dir`, which the app sets to
+`build/test/desync/<test>/` or `_run/`, reported as project paths). The crash check after a build and
+a plain `map_test_run` (`players`, default 2) run with `--players 2`, capped by the map's human slots,
+so a shared change under a local-player condition is caught without a test. Reports add `players`
+and `playerScreens`.
+
 ## Interface language (2026-11-13)
 
 The app speaks Korean or English. `config.ui_language` stores the user's choice; while it is absent the OS
@@ -1126,6 +1143,11 @@ The manifest itself uses `.eap` (EUD Agent Project); there is no separate launch
   treating generated build outputs as canonical mutations, and keeps each in-flight request's
   in-memory path claims (`claim`/`unclaim`/`claimed_by_others`/`claimed_in_flight`) that turn
   commits are split by.
+  Every transaction records its holder (the caller's source location, or `<tool> (session <id>)`);
+  an agent tool call that needs one (`tool_transaction`, `transaction_within`) waits at most 120 s,
+  stops when its run is cancelled, and is refused as `project_busy` naming the holder and how long
+  it has held it (2026-12-08: an unbounded wait hung `map_test_run` until the CLI dropped the MCP
+  transport). Internal transactions (git commits, sweeps, applies) still wait without bound.
 - `JournalStore`: durable semantic before/after records and reverse-order rollback through the native runtime.
 - `WorkspaceManager`: durable project-local agent documents and trusted turn baselines; the provider CLI cwd is the native project root, so there is no session mirror.
 - `MapSafe`: native build marker, Windows no-share probe, backup, isom mutation, verification, rollback.
