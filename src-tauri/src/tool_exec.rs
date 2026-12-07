@@ -4214,11 +4214,36 @@ impl SessionToolRuntime {
             .emit_activity(self.session_id.clone(), activity);
     }
 
+    #[track_caller]
     pub fn project_transaction<T>(&self, operation: impl FnOnce() -> T) -> Result<T, String> {
         let key = self
             .current_transaction_key()
             .ok_or_else(|| "no agent project is open".to_string())?;
         self.services.writes.transaction(&key, operation)
+    }
+
+    /// The project transaction of an agent tool call: it waits at most
+    /// [`TOOL_TRANSACTION_WAIT`] for another holder and stops waiting when the run is
+    /// cancelled, so a lock nobody releases never hangs the call. The call's budget
+    /// ([`tool_call_started`]) counts from before the wait.
+    fn tool_transaction<T>(&self, tool: &str, operation: impl FnOnce() -> T) -> Result<T, String> {
+        let key = self
+            .current_transaction_key()
+            .ok_or_else(|| "no agent project is open".to_string())?;
+        let cancellation = self.cancellation.lock().clone();
+        let generation = cancellation.as_ref().map(|receiver| *receiver.borrow());
+        let cancelled = || {
+            cancellation
+                .as_ref()
+                .is_some_and(|receiver| Some(*receiver.borrow()) != generation)
+        };
+        let session: String = self.session_id.chars().take(8).collect();
+        let label = format!("{tool} (session {session})");
+        let _started = ToolCallStarted::mark();
+        self.services
+            .writes
+            .transaction_within(&key, &label, TOOL_TRANSACTION_WAIT, cancelled, operation)
+            .map_err(|error| tool_transaction_error(tool, error))
     }
 
     pub(crate) fn write_coordinator(&self) -> &crate::write_coordinator::ProjectWriteCoordinator {
@@ -4550,7 +4575,7 @@ impl SessionToolRuntime {
                 _ => self.map_sound_remove(&request_id, args),
             }
         } else if effects.requires_project_transaction {
-            self.project_transaction(|| self.dispatch(&request_id, tool, args))?
+            self.tool_transaction(tool, || self.dispatch(&request_id, tool, args))?
         } else {
             self.dispatch(&request_id, tool, args)
         };
@@ -7458,7 +7483,7 @@ impl SessionToolRuntime {
     /// `map_test_run`: plays the current revision's last successful build with the project's tests
     /// (`.test.js`, and the older `.mtest` scripts).
     fn map_test_run(&self, args: &Value) -> Result<Value, String> {
-        let started = Instant::now();
+        let started = tool_call_started();
         if !crate::map_test::available() {
             return Err("맵 실행 테스트가 꺼져 있거나 설치되지 않았습니다. 사용자가 설정 → 컴파일에서 맵 실행 테스트를 켜야 합니다.".to_string());
         }
@@ -8432,6 +8457,60 @@ fn map_test_time_limit(started: Instant) -> Option<Duration> {
     let remaining = MAP_TEST_TOOL_BUDGET.checked_sub(started.elapsed())?;
     let usable = remaining.checked_sub(crate::map_test::FRAME_TIMEOUT + Duration::from_secs(25))?;
     (usable >= crate::map_test::MIN_RUN_TIME).then(|| usable.min(crate::map_test::RUN_TIME_LIMIT))
+}
+
+/// How long a tool call waits for the project transaction another operation holds.
+const TOOL_TRANSACTION_WAIT: Duration = Duration::from_secs(120);
+
+thread_local! {
+    static TOOL_CALL_STARTED: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Marks, on this thread, when the tool call now entering its project transaction
+/// began, for the call's own time budget; cleared when dropped.
+struct ToolCallStarted;
+
+impl ToolCallStarted {
+    fn mark() -> Self {
+        TOOL_CALL_STARTED.with(|started| started.set(Some(Instant::now())));
+        Self
+    }
+}
+
+impl Drop for ToolCallStarted {
+    fn drop(&mut self) {
+        TOOL_CALL_STARTED.with(|started| started.set(None));
+    }
+}
+
+/// When the current tool call began, the wait for its project transaction included;
+/// now when it did not go through [`SessionToolRuntime::tool_transaction`].
+fn tool_call_started() -> Instant {
+    TOOL_CALL_STARTED
+        .with(|started| started.get())
+        .unwrap_or_else(Instant::now)
+}
+
+fn tool_transaction_error(
+    tool: &str,
+    error: crate::write_coordinator::TransactionWaitError,
+) -> String {
+    use crate::write_coordinator::TransactionWaitError;
+    match error {
+        TransactionWaitError::Invalid(error) => error,
+        TransactionWaitError::Cancelled => {
+            format!("{tool}: 프로젝트 작업 차례를 기다리는 중에 실행이 취소되었습니다.")
+        }
+        TransactionWaitError::Busy(holder) => {
+            let holder = holder
+                .map(|holder| format!("{} ({}초째)", holder.label, holder.held.as_secs()))
+                .unwrap_or_else(|| "알 수 없음".to_string());
+            format!(
+                "project_busy: 다른 작업이 프로젝트를 쓰고 있어 {}초를 기다린 뒤 {tool}을(를) 실행하지 않았습니다. 잡고 있는 작업: {holder}. 아무것도 바뀌지 않았으니 잠시 뒤 같은 호출을 다시 시도하고, 계속 막히면 사용자에게 이 메시지를 그대로 알리세요.",
+                TOOL_TRANSACTION_WAIT.as_secs()
+            )
+        }
+    }
 }
 
 /// The trace file euddraft wrote beside a `[main] debug` map.
