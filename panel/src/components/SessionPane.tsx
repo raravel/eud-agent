@@ -29,8 +29,6 @@ import { WORKER_PROFILE_LABELS, type WorkerProfile } from "@/lib/workerProfiles"
 import {
   paneSizeStorage,
   type PaneDirection,
-  type PaneNode,
-  type PaneSplit,
 } from "@/lib/paneLayout";
 import { cn } from "@/lib/utils";
 import type { LogEntry, PanelStore } from "@/state/store";
@@ -86,12 +84,12 @@ function ActivityText({ activity }: { activity: SessionActivity }) {
  * One split of the pane tree: two resizable panes. Sizes persist per split id
  * through the library's default-layout storage.
  */
-export function PaneSplitView({
+export function PaneSplitView<N extends { id: string }>({
   split,
   renderNode,
 }: {
-  split: PaneSplit;
-  renderNode(node: PaneNode): ReactNode;
+  split: { id: string; direction: PaneDirection; a: N; b: N };
+  renderNode(node: N): ReactNode;
 }) {
   const { t } = useTranslation();
   const { defaultLayout, onLayoutChanged } = useDefaultLayout({
