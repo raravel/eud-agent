@@ -38,7 +38,7 @@ const MAX_ENGINE_FILES: usize = 4_000;
 const MAX_ENGINE_BYTES: u64 = 768 * 1024 * 1024;
 
 /// The fork release holding the SC:R mod and the runner built for [`ENGINE_VERSION`].
-pub const MOD_RELEASE: &str = "v0.1.10-eud.2";
+pub const MOD_RELEASE: &str = "v0.1.10-eud.3";
 
 /// A jar of [`MOD_RELEASE`], downloaded from the fork's release and put on the class path in this order.
 struct ModJar {
@@ -56,8 +56,8 @@ const MOD_JARS: [ModJar; 4] = [
     },
     ModJar {
         file: "eud-runner.jar",
-        sha256: "e7bafa2e21d1b48d80b09b0e4be007dba358b6836212879186c1625eaac3a5e8",
-        bytes: 127_690,
+        sha256: "ed0f441dac40a2d85fe6ead678cabf1dea03403c87c094fd4c47f62a5573536f",
+        bytes: 156_944,
     },
     ModJar {
         file: "scr-enhanced-script.jar",
@@ -72,7 +72,7 @@ const MOD_JARS: [ModJar; 4] = [
 ];
 
 /// The install folder name: one immutable bundle per pinned engine and mod release.
-pub const BUNDLE: &str = "sc4j-0.1.9+scr-v0.1.10-eud.2";
+pub const BUNDLE: &str = "sc4j-0.1.9+scr-v0.1.10-eud.3";
 const MARKER: &str = ".maptest-install.json";
 const RUNNER_MAIN: &str = "org.fogofwarlabs.sc4j.scr.eud.runner.RunnerMain";
 
@@ -486,6 +486,11 @@ pub struct RunRequest<'a> {
     pub time_limit: Duration,
     /// Where a script's `shot` lines write their PNGs.
     pub shots_dir: Option<&'a Path>,
+    /// The humans of a run without a script (`--players`, 2..=8; the map's human slots cap it).
+    /// A script declares its own with `// @players`.
+    pub players: Option<u8>,
+    /// Where a multiplayer run writes the desync dump of each player at the first Sync mismatch.
+    pub desync_dir: Option<&'a Path>,
 }
 
 /// Runs the runner and returns its report. `Err` only when the run could not happen at all
@@ -536,6 +541,12 @@ pub fn run(
     if let Some(shots) = request.shots_dir {
         command.arg("--shots-dir").arg(shots);
     }
+    if let Some(players) = request.players.filter(|_| request.script.is_none()) {
+        command.arg("--players").arg(players.to_string());
+    }
+    if let Some(desync) = request.desync_dir {
+        command.arg("--desync-dir").arg(desync);
+    }
     command.current_dir(&scratch);
     let timeout = request.time_limit + FRAME_TIMEOUT + RUN_OVERHEAD;
     let output = run_process_tree(command, timeout, cancellation);
@@ -570,6 +581,7 @@ pub fn crash_check_summary(report: &Value) -> Value {
         .unwrap_or_default();
     copy_field(report, &mut runtime, "framesRun");
     copy_field(report, &mut runtime, "framesPlanned");
+    copy_field(report, &mut runtime, "players");
     add_status_note(&mut runtime);
     Value::Object(runtime)
 }
@@ -600,6 +612,9 @@ fn add_status_note(runtime: &mut Map<String, Value>) {
         ),
         Some("hang") => Some(
             "프레임 하나가 끝나지 않았습니다(트리거 무한 루프 의심). map_test_run {trace: true}로 멈춘 EPS 줄을 확인하고 고치세요.",
+        ),
+        Some("desync") => Some(
+            "멀티플레이 디싱크입니다: 플레이어마다 게임 상태가 달라졌습니다. 실제 게임이면 이 프레임쯤 튕기거나 서로 다른 게임이 됩니다. 로컬 플레이어 조건(getuserplayerid(), IsUserCP()) 안에서 공유 상태(유닛, 자원, 데스, 스위치, 공유 변수, eprintf/CreateUnit 등)를 바꾸는 코드를 찾아 고치세요. dumps의 덤프 파일에 플레이어별 상태가 있습니다.",
         ),
         _ => None,
     };
@@ -667,7 +682,16 @@ pub fn test_report_for_model(path: &str, report: &Value) -> Value {
     for key in ["error", "scriptErrors", "stoppedAt", "noTest"] {
         copy_field(&script, &mut out, key);
     }
-    for key in ["framesRun", "framesPlanned", "screenText", "units", "profile", "readError"] {
+    for key in [
+        "framesRun",
+        "framesPlanned",
+        "players",
+        "screenText",
+        "playerScreens",
+        "units",
+        "profile",
+        "readError",
+    ] {
         copy_field(report, &mut out, key);
     }
     if let Some(shots) = script.get("shots").and_then(Value::as_array) {
@@ -888,7 +912,16 @@ pub fn plain_report_for_model(report: &Value) -> Value {
     out.insert("path".to_string(), Value::Null);
     out.insert("result".to_string(), Value::String(result.to_string()));
     out.insert("runtime".to_string(), Value::Object(runtime));
-    for key in ["framesRun", "framesPlanned", "screenText", "units", "profile", "readError"] {
+    for key in [
+        "framesRun",
+        "framesPlanned",
+        "players",
+        "screenText",
+        "playerScreens",
+        "units",
+        "profile",
+        "readError",
+    ] {
         copy_field(report, &mut out, key);
     }
     Value::Object(out)
@@ -960,6 +993,34 @@ mod tests {
         assert_eq!(summary["framesRun"], 1);
         assert!(summary["note"].as_str().unwrap().contains("바꾸지 마세요"));
         assert!(summary.get("screenText").is_none());
+    }
+
+    #[test]
+    fn a_desync_fails_the_run_and_keeps_every_players_screen() {
+        let players = json!([{"index": 1, "slot": 1, "name": "tester1"}, {"index": 2, "slot": 2, "name": "tester2"}]);
+        let report = json!({
+            "runtime": {"status": "desync", "frame": 107, "players": [1, 2], "dumps": ["a.txt", "b.txt"]},
+            "players": players,
+            "screenText": ["one"],
+            "playerScreens": [{"player": 2, "screenText": ["two"]}],
+            "framesRun": 107,
+            "script": {"status": "failed", "expects": []}
+        });
+
+        let summary = crash_check_summary(&report);
+        assert_eq!(summary["status"], "desync");
+        assert_eq!(summary["players"], players);
+        assert!(summary["note"].as_str().unwrap().contains("디싱크"));
+
+        let plain = plain_report_for_model(&report);
+        assert_eq!(plain["result"], "failed");
+        assert_eq!(plain["playerScreens"][0]["screenText"][0], "two");
+
+        let test = test_report_for_model("tests/mp.test.js", &report);
+        assert_eq!(test["result"], "failed");
+        assert_eq!(test["runtime"]["dumps"][1], "b.txt");
+        assert_eq!(test["players"], players);
+        assert_eq!(test["playerScreens"][0]["player"], 2);
     }
 
     #[test]
