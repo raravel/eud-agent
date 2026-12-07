@@ -89,6 +89,7 @@
     "saveKey": "키 저장",
     "connect": "연결",
     "install": "설치",
+    "externalCodexInstall": "공식 Codex CLI를 설치하고 터미널에서 codex --version을 확인한 뒤 앱을 다시 열어 주세요.",
     "loginGoogle": "Google 로그인",
     "loginChatgpt": "ChatGPT 로그인",
     "loginClaude": "Claude 로그인",

@@ -2552,8 +2552,8 @@ mod manifest {
 
         let codex_path = ensure_codex(&dirs, &Silent).await.unwrap();
         assert!(codex_path.is_file());
-        assert!(dirs.bin_dir().join(CODEX_CODE_MODE_HOST_FILENAME).is_file());
-        assert!(dirs.bin_dir().join(CODEX_SANDBOX_SETUP_FILENAME).is_file());
+        assert!(dirs.codex_bin_dir().join(CODEX_CODE_MODE_HOST_FILENAME).is_file());
+        assert!(dirs.codex_bin_dir().join(CODEX_SANDBOX_SETUP_FILENAME).is_file());
 
         fs::remove_dir_all(&base).ok();
     }

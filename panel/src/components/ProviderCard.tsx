@@ -143,7 +143,11 @@ export function ProviderCard({
     status.provider === "ollama"
       ? ["none", "low", "medium", "high", "max"]
       : currentModel?.capabilities.reasoningLevels ?? [];
-  const visibleError = providerErrorCopy(error ?? status.detailCode, status.provider);
+  const externalCodexInstall = status.provider === "codex" &&
+    status.availability === "needs-install" && !status.canInstall;
+  const visibleError = externalCodexInstall && !error
+    ? t("providers.card.externalCodexInstall")
+    : providerErrorCopy(error ?? status.detailCode, status.provider);
   const canSelectDefault =
     allowUnreadyDefault || status.availability === "ready";
   const operationBusy = busy || loginInProgress;

@@ -160,7 +160,8 @@ impl ProviderService {
                 provider,
                 availability,
                 selected_as_default: config.default_provider == Some(provider),
-                can_install: matches!(provider, ProviderId::Codex | ProviderId::ClaudeCode),
+                can_install: provider == ProviderId::ClaudeCode
+                    || (provider == ProviderId::Codex && cfg!(windows)),
                 experimental: provider == ProviderId::Antigravity,
                 detail_code,
             })
