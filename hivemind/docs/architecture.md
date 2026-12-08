@@ -217,7 +217,7 @@ names the in-game checks.
 Multiplayer (2026-12-08, runner `v0.1.10-eud.3`): a JavaScript test with `// @players N` (2-8, the
 map's first N human slots) or `// @players P1:alice, P3:bob` is played as N separate `LiveGame`s, one
 per human, each with its own local player, joined in one JVM by an in-memory lockstep exchange
-(`LockstepHub`; no latency, loss or drop) and stepped on one thread with one shared `GameData` (each
+(`LockstepHub`; no latency or loss) and stepped on one thread with one shared `GameData` (each
 game keeps its own unit-finder counter, readable at `0x6BD3D0`). The test file runs in every game's
 script runtime; `test(t)` runs as one generator per game in lockstep, human 1's leading (its `t`
 calls act and are recorded) and the others replaying human 1's results in order, so `game.*` set-up
@@ -230,6 +230,18 @@ game's Sync records are compared as the client does; the first mismatch ends the
 a plain `map_test_run` (`players`, default 2) run with `--players 2`, capped by the map's human slots,
 so a shared change under a local-player condition is caught without a test. Reports add `players`
 and `playerScreens`.
+
+Leaving (2026-12-08, runner `v0.1.10-eud.4`): `t.player(k).leave()` makes human k quit and `.drop()`
+makes the others drop it, without the waiting dialog. `LockstepHub::depart` records the step after the
+turns k already sent; as `LanTurnTransport` does, every other game takes those turns, then k's Leave
+Game command (`0x57`, reason byte 3 or 6) placed before that step's turns, and the steps go on without
+k, whose own game is no longer stepped. The engine's `PlayerDeparture.leave` then applies it (player
+type 10, units neutral or killed, k's trigger records cleared); the client's own departure handling
+(display refresh, session notice) is not emulated. When the leading copy's human leaves, the copy of
+the first human still in the game leads from the next call on (it made the same calls); input or
+reads of a departed human are a `player_left` problem, plain `t.*` included once human 1 left, and
+`t.player(k)` gains `deaths`/`memory`/`units`. Reports add `players[].left {frame, reason}`; a run
+whose humans all left stops as `game_ended`. The crash check after a build never leaves.
 
 ## Interface language (2026-11-13)
 
