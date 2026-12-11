@@ -59,21 +59,9 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
             .flatten();
         let main_skills = match self.worker_origin {
             Some(_) => None,
-            None => {
-                let mut selections = std::collections::BTreeMap::new();
-                for skill in crate::skills::registry() {
-                    if let Some(enabled) = record
-                        .task_state
-                        .explicit_skill_selection(skill.id)
-                        .map_err(AgentEngineError::new)?
-                    {
-                        selections.insert(skill.id, enabled);
-                    }
-                }
-                prompts::selected_active_skills(luck_defense_guidance.as_deref(), |skill| {
-                    selections.get(skill).copied()
-                })
-            }
+            None => prompts::selected_active_skills(luck_defense_guidance.as_deref(), |skill| {
+                self.turn_skills.contains(skill)
+            }),
         };
         let active_skill = worker_skill.or(main_skills.as_deref());
         if record.context_state.static_prompt_fingerprint.is_empty() {
@@ -198,6 +186,7 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
                 replay_transcript: replay.as_deref(),
                 resolved_mentions,
                 active_skill,
+                skill_selected: !self.turn_skills.is_empty(),
                 user_text,
                 provider: record.provider_binding.provider,
                 current_conversation_key: current_conversation_key.as_deref(),

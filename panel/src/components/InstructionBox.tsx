@@ -79,36 +79,10 @@ import type { ProjectFileSuggestion } from "@/lib/projectFiles";
 
 const LUCK_DEFENSE = "luck-defense";
 /**
- * Used until the backend registry loads, so a persisted ON is never dropped.
+ * Used until the backend registry loads.
  * Empty while luck-defense is hidden (`HIDDEN_SKILLS` in `skills.rs`).
  */
 const FALLBACK_SKILLS: readonly SkillSummary[] = [];
-
-function skillsKey(project: string): string {
-  return `eud-agent:skills:${project}`;
-}
-
-/** Selected skill ids for one project; migrates the single luck-defense flag. */
-function loadActiveSkills(project: string): string[] {
-  try {
-    const stored = localStorage.getItem(skillsKey(project));
-    if (stored !== null) {
-      const parsed: unknown = JSON.parse(stored);
-      return Array.isArray(parsed)
-        ? parsed.filter((id): id is string => typeof id === "string")
-        : [];
-    }
-    const legacyKey = `eud-agent:skill:luck-defense:${project}`;
-    const legacy = localStorage.getItem(legacyKey);
-    if (legacy === null) return [];
-    const migrated = legacy === "true" ? [LUCK_DEFENSE] : [];
-    localStorage.setItem(skillsKey(project), JSON.stringify(migrated));
-    localStorage.removeItem(legacyKey);
-    return migrated;
-  } catch {
-    return [];
-  }
-}
 
 export interface ChatPayload {
   text: string;
@@ -119,7 +93,7 @@ export interface ChatPayload {
   clarify?: boolean;
   /** Preserved only when retrying a transport-rejected submission. */
   clientTurnId?: string;
-  /** Explicit per-skill ON/OFF directives; an absent id is unchanged. */
+  /** Skills turned on (or back off) for this one message; reset on send. */
   skillSelections?: Record<string, boolean>;
 }
 
@@ -204,9 +178,6 @@ export function InstructionBox({
 }: InstructionBoxProps) {
   const { t } = useTranslation();
   const [instruction, setInstruction] = useState("");
-  const [activeSkillIds, setActiveSkillIds] = useState(() =>
-    loadActiveSkills(projectIdentity),
-  );
   const [skillSelections, setSkillSelections] = useState<
     Record<string, boolean>
   >({});
@@ -223,7 +194,6 @@ export function InstructionBox({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
-    setActiveSkillIds(loadActiveSkills(projectIdentity));
     // Pending directives belong to the project they were made in.
     setSkillSelections({});
   }, [projectIdentity]);
@@ -271,17 +241,12 @@ export function InstructionBox({
   const clarifyOn = clarify && clarifyAvailable;
   const attachmentInputDisabled =
     !canSend || staging || onStageAttachment === undefined;
-  // Only registry skills are shown, and only shown skills are sent as ON.
   const skills =
     loadedSkills !== undefined && loadedSkills.length > 0
       ? loadedSkills
       : FALLBACK_SKILLS;
-  const activeSkills = skillsAvailable
-    ? skills.filter((skill) => activeSkillIds.includes(skill.id))
-    : [];
-  // Chips show only what this message turns on. Once sent, a skill stays in the
-  // conversation (the picker keeps it checked) without a chip; editing a message
-  // restores its draft selections and with them its chips.
+  // A skill is picked for one message: sending it clears the chips and the
+  // picker, and editing that message restores them from its draft.
   const pendingSkills = skillsAvailable
     ? skills.filter((skill) => skillSelections[skill.id] === true)
     : [];
@@ -290,7 +255,7 @@ export function InstructionBox({
     !state.hasProject ||
     state.phase === "plan_review" ||
     turnInFlight;
-  const luckDefenseActive = activeSkills.some((skill) => skill.id === LUCK_DEFENSE);
+  const luckDefenseActive = pendingSkills.some((skill) => skill.id === LUCK_DEFENSE);
   const placeholder = projectUnavailable
     ? t("chat.input.placeholderUnavailable")
     : ragLoading
@@ -395,15 +360,6 @@ export function InstructionBox({
   }
 
   function setSkillActive(id: string, active: boolean) {
-    const next = active
-      ? [...activeSkillIds.filter((candidate) => candidate !== id), id]
-      : activeSkillIds.filter((candidate) => candidate !== id);
-    try {
-      localStorage.setItem(skillsKey(projectIdentity), JSON.stringify(next));
-    } catch {
-      // The selection still applies to this window when storage is unavailable.
-    }
-    setActiveSkillIds(next);
     setSkillSelections((current) => ({ ...current, [id]: active }));
   }
 
@@ -427,10 +383,7 @@ export function InstructionBox({
     }
     // Map and worker turns ignore selections, so none are sent there.
     const selectedSkills: Record<string, boolean> = skillsAvailable
-      ? {
-          ...Object.fromEntries(activeSkills.map((skill) => [skill.id, true])),
-          ...skillSelections,
-        }
+      ? skillSelections
       : {};
     const payload: ChatPayload = {
       text,
@@ -625,7 +578,7 @@ export function InstructionBox({
               <DropdownMenuTrigger asChild>
                 <PromptInputButton
                   type="button"
-                  variant={activeSkills.length > 0 ? "secondary" : "ghost"}
+                  variant={pendingSkills.length > 0 ? "secondary" : "ghost"}
                   aria-label={t("chat.input.pickSkill")}
                   title={
                     skillsAvailable
@@ -643,7 +596,7 @@ export function InstructionBox({
                 {skills.map((skill) => (
                   <DropdownMenuCheckboxItem
                     key={skill.id}
-                    checked={activeSkillIds.includes(skill.id)}
+                    checked={skillSelections[skill.id] === true}
                     onCheckedChange={(checked) =>
                       setSkillActive(skill.id, checked === true)
                     }
