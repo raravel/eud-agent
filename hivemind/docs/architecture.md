@@ -982,13 +982,19 @@ plus one line. The registry parses frontmatter `name`/`description` and the
 first `# ` heading as the Korean title, and `skill_list` returns
 `{id, title, description}` to the panel as the single source of truth.
 
-`SkillSelectionChanged { skill, enabled }` records one skill's explicit ON/OFF
-per client turn; events persisted before the registry have no `skill` and mean
-`luck-defense`. Several skills can be ON. Every main EPS turn assembles one
-`[active skill]` section with a `[skill: <id>]` block per active skill in
-registry order, so its hash-based resend covers the combination. Luck-defense
-keeps the scoped routing below; every other skill is active only by explicit ON
-and contributes its whole body (no keyword or build-warning activation).
+A skill is picked for one message (user decision 2026-12-10: a release skill kept
+per project followed the user into new sessions and released a map nobody asked to
+release). The composer stores no selection: sending clears the chips and the picker,
+and only a retry or edit of that message restores them. The engine holds the picked
+skills for that request (`turn_skills`, replaced by every chat request; plan feedback
+and approval continue the same request) and sends one `[active skill]` section with a
+`[skill: <id>]` block per skill in registry order, whole body, also when the
+conversation already received the same text. Later messages carry none; the text only
+remains in the conversation, and `core.md` says it does not apply to them. There is no
+keyword or build-warning activation. Luck-defense (hidden) alone keeps a durable
+ON/OFF, `SkillSelectionChanged { skill, enabled }`, for the scoped routing below;
+events of other skills in older sessions are ignored, and events persisted before the
+registry have no `skill` and mean `luck-defense`.
 Workers keep only the luck-defense marker guidance.
 
 ## Scoped luck-defense workflow authority (2026-10-02)
@@ -1003,9 +1009,7 @@ the projection for recovery and remain advisory: they are never permission,
 proof of a build, or proof of gameplay.
 
 The manual `ChatRequest.skillSelections` entry is tri-state per skill id. ON
-sends `true`; an explicit OFF sends `false`; an untouched or already-settled OFF
-omits the id. A
-visible persisted ON is sent as `true` on a fresh manual request. Retry
+sends `true`; an explicit OFF sends `false`; an untouched skill omits the id. Retry
 and edit preserve the captured directive and `clientTurnId`, with the
 captured retry directive taking precedence over a later UI callback. A message
 sent while a turn runs steers it and carries no selection. Synthetic

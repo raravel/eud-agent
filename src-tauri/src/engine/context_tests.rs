@@ -133,13 +133,16 @@ async fn manual_skills_combine_in_one_active_skill_section() {
     );
     assert!(!unselected.contains("\n[active skill]\n"), "{unselected}");
 
-    let turn = "33333333-3333-4333-8333-333333333333";
-    for skill in ["map-capacity", crate::skills::LUCK_DEFENSE] {
-        engine
-            .session_store
-            .set_task_skill_selection(&engine.session_id, turn, skill, true)
-            .unwrap();
-    }
+    engine
+        .session_store
+        .set_task_skill_selection(
+            &engine.session_id,
+            "33333333-3333-4333-8333-333333333333",
+            crate::skills::LUCK_DEFENSE,
+            true,
+        )
+        .unwrap();
+    engine.turn_skills = ["map-capacity".to_string()].into();
     let both = engine
         .prepare_eps_context("continue", None, None, false)
         .await
@@ -161,17 +164,54 @@ async fn manual_skills_combine_in_one_active_skill_section() {
         "{both}"
     );
 
-    let off_turn = "44444444-4444-4444-8444-444444444444";
-    engine
-        .session_store
-        .set_task_skill_selection(&engine.session_id, off_turn, "map-capacity", false)
-        .unwrap();
+    engine.turn_skills.clear();
     let luck_only = engine
         .prepare_eps_context("continue", None, None, false)
         .await
         .unwrap();
     assert!(!luck_only.contains("[skill: map-capacity]"), "{luck_only}");
     assert!(luck_only.contains("[skill: luck-defense]"), "{luck_only}");
+}
+
+/// A skill reaches the message it was turned on for: not the next one, not a
+/// context rebuilt later, and again in full when it is turned on again.
+#[tokio::test]
+async fn a_selected_skill_applies_to_its_own_message_only() {
+    let driver = FakeCodexDriver::scripted(
+        ["one", "two", "three", "four", "five"]
+            .map(|text| AgentTurnResult::Answer { text: text.into() }),
+    );
+    let handle = driver.clone();
+    let mut engine = test_engine(driver, CapturingEventSink::default());
+    let with_release = |text: &str| {
+        let mut request = request(text);
+        request.skill_selections = [("release".to_string(), true)].into();
+        request
+    };
+    // A session an older version left with a durable ON is not affected by it.
+    engine
+        .session_store
+        .set_task_skill_selection(
+            &engine.session_id,
+            "55555555-5555-4555-8555-555555555555",
+            "release",
+            true,
+        )
+        .unwrap();
+
+    engine.chat(request("fix the crash")).await.unwrap();
+    engine.chat(with_release("release it")).await.unwrap();
+    engine.chat(with_release("release again")).await.unwrap();
+    engine.chat(request("why?")).await.unwrap();
+    engine.reset_conversation().await.unwrap();
+    engine.chat(request("another fix")).await.unwrap();
+
+    let delivered: Vec<_> = handle
+        .prompts()
+        .iter()
+        .map(|prompt| prompt.contains("[skill: release]"))
+        .collect();
+    assert_eq!(delivered, [false, true, true, false, false]);
 }
 
 #[tokio::test]

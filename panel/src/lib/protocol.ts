@@ -1076,7 +1076,7 @@ export interface ChatMessage extends SessionCommand {
   autonomousPolicy?: AutonomousRunPolicy;
   /** Interview before working on this message. */
   clarify?: boolean;
-  /** Explicit per-skill ON/OFF keyed by registry id; absent ids are unchanged. */
+  /** Skills turned on (or back off) for this one message, keyed by registry id. */
   skillSelections?: Record<string, boolean>;
 }
 
