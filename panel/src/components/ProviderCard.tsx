@@ -47,6 +47,8 @@ export interface ProviderCardProps {
   status: ProviderStatus;
   selected: boolean;
   models?: ProviderModel[];
+  /** The catalog was fetched, so an empty `models` means the provider sent none. */
+  modelsLoaded?: boolean;
   selectedModel?: string;
   selectedReasoning?: ReasoningSelection;
   version?: string | null;
@@ -101,6 +103,7 @@ export function ProviderCard({
   status,
   selected,
   models = [],
+  modelsLoaded = false,
   selectedModel,
   selectedReasoning,
   version,
@@ -148,6 +151,15 @@ export function ProviderCard({
   const visibleError = externalCodexInstall && !error
     ? t("providers.card.externalCodexInstall")
     : providerErrorCopy(error ?? status.detailCode, status.provider);
+  // A ready provider's own detail code is not an error, but a failed operation
+  // on it (a catalog that could not be loaded) still is.
+  const readyError = providerErrorCopy(error, status.provider);
+  const modelsEmpty =
+    status.availability === "ready" &&
+    status.provider !== "ollama" &&
+    modelsLoaded &&
+    models.length === 0 &&
+    !readyError;
   const canSelectDefault =
     allowUnreadyDefault || status.availability === "ready";
   const operationBusy = busy || loginInProgress;
@@ -536,6 +548,16 @@ export function ProviderCard({
       {visibleError && status.availability !== "ready" && (
         <p role="alert" className="mt-3 text-sm text-destructive">
           {visibleError}
+        </p>
+      )}
+      {readyError && status.availability === "ready" && (
+        <p role="alert" className="mt-3 text-sm text-destructive">
+          {readyError}
+        </p>
+      )}
+      {modelsEmpty && (
+        <p role="status" className="mt-3 text-sm text-amber-300">
+          {t("providers.card.noModels", { provider: PROVIDER_LABELS[status.provider] })}
         </p>
       )}
     </section>

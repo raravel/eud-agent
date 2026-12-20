@@ -72,9 +72,14 @@ pub fn ensure_codex_profile(dirs: &crate::config::DataDirs) -> Result<(), String
     std::fs::create_dir_all(dirs.codex_home_dir())
         .map_err(|_| "provider profile cannot be created".to_string())?;
     crate::provider_secrets::harden_private_path(&dirs.codex_home_dir())?;
+    // `model_supports_reasoning_summaries` lives here, not in a `-c` override:
+    // Codex 0.179 dropped the key and refuses to start when `-c` names it,
+    // while an unknown key in config.toml is only a warning. Older releases
+    // still read it from here.
     let config = b"cli_auth_credentials_store = \"file\"\n\
 skills.include_instructions = false\n\
-project_doc_max_bytes = 0\n";
+project_doc_max_bytes = 0\n\
+model_supports_reasoning_summaries = true\n";
     let path = dirs.codex_home_dir().join("config.toml");
     crate::memory::write_atomic_bytes(&path, config)
         .map_err(|_| "provider profile cannot be written".to_string())?;
@@ -1061,10 +1066,9 @@ where
 /// app-server outlives the turn), and a write from one of those between two
 /// turns could not be told from the user's own edit; with it off, a change
 /// between turns is the user's, and the next turn's baseline takes it as is.
-pub(crate) const APP_SERVER_CONFIG_OVERRIDES: [&str; 8] = [
+pub(crate) const APP_SERVER_CONFIG_OVERRIDES: [&str; 7] = [
     "skills.include_instructions=false",
     "project_doc_max_bytes=0",
-    "model_supports_reasoning_summaries=true",
     "model_reasoning_summary=\"detailed\"",
     "web_search=\"live\"",
     "windows.sandbox=\"elevated\"",
