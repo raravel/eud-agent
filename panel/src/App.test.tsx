@@ -561,6 +561,60 @@ describe("App project launcher", () => {
     expect(await screen.findByRole("button", { name: "시작 설정" })).toBeInTheDocument();
   });
 
+  it.each([
+    { models: "one", expectPicker: true },
+    { models: "none", expectPicker: false },
+  ])(
+    "loads a connected provider's models on the setup screen ($models)",
+    async ({ models, expectPicker }) => {
+      const baseInvoke = tauri.invoke.getMockImplementation();
+      tauri.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+        if (command === "project_take_launch_request") return null;
+        if (command === "project_recent_list") return [];
+        if (command === "setup_status") {
+          return {
+            projectPath: "",
+            projectValid: false,
+            projectOpened: false,
+            euddraftPath: "C:/euddraft/euddraft.exe",
+            euddraftValid: true,
+            assetsReady: true,
+            defaultProvider: "codex",
+            providers: providerStatuses,
+            setupRequired: true,
+            environmentRequired: true,
+          };
+        }
+        if (command === "provider_settings" && args?.provider === "codex") {
+          return {
+            provider: "codex",
+            status: providerStatuses[0],
+            models: models === "one" ? [providerModel] : [],
+            selectedModel: null,
+            selectedReasoning: null,
+            hasApiKey: false,
+          };
+        }
+        return baseInvoke?.(command, args);
+      });
+
+      render(<App />);
+      await userEvent.click(await screen.findByRole("button", { name: "시작 설정" }));
+
+      await waitFor(() =>
+        expect(tauri.invoke).toHaveBeenCalledWith("provider_settings", { provider: "codex" }),
+      );
+      if (expectPicker) {
+        expect(await screen.findByLabelText("기본 모델")).toBeInTheDocument();
+      } else {
+        expect(
+          await screen.findByText(/Codex에서 사용할 수 있는 모델 목록이 비어 있습니다/),
+        ).toBeInTheDocument();
+        expect(screen.queryByLabelText("기본 모델")).not.toBeInTheDocument();
+      }
+    },
+  );
+
   it("mounts the ordered E2 import dialog from setup after an explicit project open", async () => {
     const baseInvoke = tauri.invoke.getMockImplementation();
     tauri.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
