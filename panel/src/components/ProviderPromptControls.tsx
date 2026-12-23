@@ -19,7 +19,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { ContextUsage, SessionModelSettings } from "@/lib/ipc";
-import { PROVIDER_LABELS, REASONING_LABELS } from "@/providers/providerCopy";
+import { catalogWarningCopy, PROVIDER_LABELS, REASONING_LABELS } from "@/providers/providerCopy";
 import type { ReasoningSelection } from "@/providers/types";
 
 const CONTEXT_TOKEN_FORMATTER = new Intl.NumberFormat("ko-KR", {
@@ -197,6 +197,18 @@ export function ProviderPromptControls({
           {busy ? t("providers.prompt.reloading") : t("providers.prompt.reload")}
         </PromptInputButton>
       ) : null}
+      {settings?.catalogError && (
+        <PromptInputButton
+          type="button"
+          title={catalogWarningCopy(settings.catalogError, settings.models.some((m) => m.model !== "provider-default"))}
+          disabled={busy || !onReload}
+          onClick={onReload}
+          className="text-amber-600 dark:text-amber-400"
+        >
+          <RefreshCwIcon aria-hidden className="size-4" />
+          {t("providers.prompt.reload")}
+        </PromptInputButton>
+      )}
       {contextUsage?.modelContextWindow !== null &&
         contextUsage?.modelContextWindow !== undefined &&
         contextUsage.modelContextWindow > 0 && (

@@ -3,8 +3,7 @@
 //! The Claude CLI has no machine-readable model discovery command, but the same OAuth
 //! credential it stores in `.credentials.json` (see `credentials`) is accepted by
 //! `GET /v1/models` when sent as a bearer token with the `oauth-2025-04-20` beta header. The
-//! catalog always keeps the `provider-default` entry first so a fetch failure degrades to
-//! CLI-selected behavior.
+//! catalog always keeps the CLI default first. Only complete model lists are cached.
 
 use serde_json::Value;
 
@@ -98,7 +97,127 @@ pub(crate) fn validate_model_id(model: &str) -> Result<(), String> {
         .ok_or_else(|| "provider_model_unavailable".to_string())
 }
 
-pub(crate) async fn fetch_catalog(
+fn cache_path(dirs: &crate::config::DataDirs) -> std::path::PathBuf {
+    dirs.provider_cache_dir(ProviderId::ClaudeCode)
+        .join("models-v1.json")
+}
+
+pub(crate) fn clear_catalog(dirs: &crate::config::DataDirs) {
+    if let Err(error) = std::fs::remove_file(cache_path(dirs)) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            crate::provider_auth_log::record(dirs, "claude-code", "catalog cache clear failed");
+        }
+    }
+}
+
+fn cached_models(dirs: &crate::config::DataDirs, selected: Option<&str>) -> Vec<ProviderModel> {
+    let mut models = super::provider_managed_models(selected);
+    let path = cache_path(dirs);
+    if !std::fs::symlink_metadata(&path)
+        .is_ok_and(|m| m.is_file() && m.len() <= (MAX_PAGES * MAX_RESPONSE_BYTES) as u64)
+    {
+        return models;
+    }
+    let Some(mut saved) = std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Vec<ProviderModel>>(&bytes).ok())
+    else {
+        return models;
+    };
+    for model in &mut saved {
+        if model.provider != ProviderId::ClaudeCode
+            || model.model == CLAUDE_PROVIDER_DEFAULT
+            || validate_model_id(&model.model).is_err()
+        {
+            return models;
+        }
+        model.is_default = selected == Some(&model.model);
+    }
+    models.extend(saved);
+    models
+}
+
+fn resolve_catalog(
+    dirs: &crate::config::DataDirs,
+    selected: Option<&str>,
+    live: Result<Vec<ProviderModel>, String>,
+) -> (Vec<ProviderModel>, Option<String>) {
+    let error = match live {
+        Ok(models) if models.len() > 1 => {
+            // Rebuild the localized CLI default and current selection on every read.
+            if let Ok(bytes) = serde_json::to_vec(&models[1..]) {
+                if crate::memory::write_atomic_bytes(&cache_path(dirs), &bytes).is_err() {
+                    crate::provider_auth_log::record(
+                        dirs,
+                        "claude-code",
+                        "catalog cache write failed",
+                    );
+                }
+            }
+            return (models, None);
+        }
+        Ok(_) => "provider_catalog_unavailable".to_string(),
+        Err(error) => error,
+    };
+    let models = cached_models(dirs, selected);
+    crate::provider_auth_log::record(
+        dirs,
+        "claude-code",
+        &format!("catalog code={error} cached_models={}", models.len() - 1),
+    );
+    (models, Some(error))
+}
+
+async fn with_refresh<F, Fut, R, Refresh>(
+    mut query: F,
+    refresh: R,
+) -> Result<Vec<ProviderModel>, String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<ProviderModel>, String>>,
+    R: FnOnce() -> Refresh,
+    Refresh: std::future::Future<Output = Result<(), String>>,
+{
+    match query().await {
+        Err(code)
+            if matches!(
+                code.as_str(),
+                "provider_auth_expired" | "provider_not_authenticated"
+            ) =>
+        {
+            let refreshed = refresh().await;
+            // Another CLI process may have won the refresh lock.
+            match query().await {
+                Err(_) if refreshed.is_err() => Err("provider_transport_closed".to_string()),
+                result => result,
+            }
+        }
+        result => result,
+    }
+}
+
+pub(crate) async fn discover(
+    dirs: &crate::config::DataDirs,
+    client: &reqwest::Client,
+    selected: Option<&str>,
+) -> (Vec<ProviderModel>, Option<String>) {
+    let result = with_refresh(
+        || async {
+            let token = super::credentials::access_token(&dirs.claude_config_dir())?;
+            tokio::time::timeout(
+                std::time::Duration::from_secs(12),
+                fetch_catalog(client, &token, selected),
+            )
+            .await
+            .map_err(|_| "provider_catalog_unavailable".to_string())?
+        },
+        || crate::claude_auth::refresh_catalog_login(dirs),
+    )
+    .await;
+    resolve_catalog(dirs, selected, result)
+}
+
+async fn fetch_catalog(
     client: &reqwest::Client,
     access_token: &str,
     selected: Option<&str>,
@@ -136,14 +255,15 @@ pub(crate) async fn fetch_catalog_at(
             serde_json::from_slice(&bytes).map_err(|_| "provider_protocol_changed".to_string())?;
         let (mut page_models, has_more, last_id) = parse_page(&page, selected)?;
         models.append(&mut page_models);
-        match (has_more, last_id) {
-            (true, Some(last_id)) if after_id.as_deref() != Some(last_id.as_str()) => {
-                after_id = Some(last_id);
-            }
-            _ => break,
+        if !has_more {
+            return Ok(models);
         }
+        let next = last_id
+            .filter(|id| !id.is_empty() && after_id.as_ref() != Some(id))
+            .ok_or_else(|| "provider_protocol_changed".to_string())?;
+        after_id = Some(next);
     }
-    Ok(models)
+    Err("provider_catalog_unavailable".to_string())
 }
 
 fn parse_page(
@@ -254,6 +374,67 @@ fn status_error(status: reqwest::StatusCode) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn cached_catalog_survives_failure_and_empty_responses_until_logout() {
+        let root = std::env::temp_dir().join(format!("claude-catalog-{}", uuid::Uuid::new_v4()));
+        let dirs = crate::config::DataDirs::from_bases(&root.join("roaming"), &root.join("local"));
+        let mut live = vec![provider_default_model(None)];
+        live.extend(parse_page(&page(), None).unwrap().0);
+        assert_eq!(
+            resolve_catalog(&dirs, None, Ok(live.clone())),
+            (live.clone(), None)
+        );
+        let selected = Some("claude-opus-5");
+        let (cached, warning) =
+            resolve_catalog(&dirs, selected, Err("provider_rate_limited".into()));
+        assert_eq!(warning.as_deref(), Some("provider_rate_limited"));
+        assert_eq!(cached.len(), live.len());
+        assert!(cached[1].is_default);
+        assert_eq!(cached[1].capabilities, live[1].capabilities);
+        assert_eq!(
+            resolve_catalog(&dirs, selected, Ok(vec![provider_default_model(None)])).0,
+            cached
+        );
+        assert!(
+            std::fs::read_to_string(dirs.logs_dir().join("provider-auth.log"))
+                .unwrap()
+                .contains("catalog code=provider_rate_limited cached_models=2")
+        );
+        clear_catalog(&dirs);
+        assert_eq!(cached_models(&dirs, None).len(), 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn only_auth_failures_refresh_and_retry_once() {
+        for code in [
+            "provider_auth_expired",
+            "provider_not_authenticated",
+            "provider_rate_limited",
+        ] {
+            let mut attempts = 0;
+            let mut refreshes = 0;
+            let result = with_refresh(
+                || {
+                    attempts += 1;
+                    std::future::ready(if attempts == 2 && code == "provider_auth_expired" {
+                        Ok(vec![provider_default_model(None)])
+                    } else {
+                        Err(code.to_string())
+                    })
+                },
+                || {
+                    refreshes += 1;
+                    std::future::ready(Ok(()))
+                },
+            )
+            .await;
+            assert_eq!(result.is_ok(), code == "provider_auth_expired");
+            assert_eq!(refreshes, usize::from(code != "provider_rate_limited"));
+            assert_eq!(attempts, refreshes + 1);
+        }
+    }
 
     fn page() -> Value {
         json!({

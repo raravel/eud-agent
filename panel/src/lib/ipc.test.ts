@@ -1296,6 +1296,15 @@ describe("provider model settings commands", () => {
     hasApiKey: false,
   };
 
+  it("keeps the catalog warning alongside selectable models", async () => {
+    const warning = { ...response, catalogError: "provider_rate_limited" };
+    const invoke = vi.fn().mockResolvedValue(warning);
+    await expect(sessionModelSettingsGet("session-1", invoke)).resolves.toMatchObject({
+      catalogError: warning.catalogError,
+      models: warning.models,
+    });
+  });
+
   it("fetches one provider settings view", async () => {
     const invoke = vi.fn().mockResolvedValue(response);
     await expect(providerSettingsGet("codex", invoke)).resolves.toEqual(response);

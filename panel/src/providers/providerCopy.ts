@@ -113,6 +113,11 @@ export function providerChatErrorText(message: string): string {
   return `${errorCopyFor(normalized)} (${message})`;
 }
 
+export function catalogWarningCopy(code: string, cached: boolean): string {
+  const reason = providerErrorCopy(code, "claude-code");
+  return i18n.t(cached ? "providers.error.cachedCatalog" : "providers.error.defaultCatalog", { reason });
+}
+
 export function providerErrorCopy(
   code: string | null | undefined,
   provider?: ProviderId,

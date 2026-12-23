@@ -443,6 +443,38 @@ impl Drop for LoginProcess {
     }
 }
 
+/// Start the CLI with an empty input stream. Its startup checks OAuth under its
+/// own refresh lock. No user message, model turn, project hooks or MCP servers.
+pub(crate) async fn refresh_catalog_login(dirs: &DataDirs) -> Result<(), String> {
+    let config = dirs.load_config().map_err(|_| "provider_protocol_changed".to_string())?;
+    let mut command = Command::new(resolve_claude_cmd(dirs, &config)?);
+    configure_command(&mut command, dirs);
+    hide_console(&mut command);
+    command
+        .current_dir(dirs.claude_config_dir())
+        .args([
+            "-p", "--verbose", "--input-format", "stream-json", "--output-format",
+            "stream-json", "--tools", "", "--no-session-persistence", "--strict-mcp-config",
+            "--settings", r#"{"disableAllHooks":true}"#,
+        ])
+        .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = tokio::process::Command::from(command)
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|_| "provider_transport_closed".to_string())?;
+    let _job = crate::provider_process::WindowsJob::assign(&child)
+        .map_err(|_| "provider_transport_closed".to_string())?;
+    // The credential reread, not the exit status, determines success.
+    tokio::time::timeout(std::time::Duration::from_secs(12), child.wait())
+        .await
+        .map_err(|_| "provider_transport_closed".to_string())?
+        .map_err(|_| "provider_transport_closed".to_string())?;
+    Ok(())
+}
+
 pub fn logout(dirs: &DataDirs) -> Result<(), String> {
     let config = dirs
         .load_config()

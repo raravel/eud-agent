@@ -50,6 +50,8 @@
     "provider_credential_missing": "An API key or OAuth sign-in is required.",
     "provider_credential_store_unavailable": "Couldn't save the credentials to {{store}}. Restart the app and sign in.",
     "provider_catalog_unavailable": "Couldn't load the model list. Try again.",
+    "cachedCatalog": "Showing the last available model list. {{reason}}",
+    "defaultCatalog": "Only the Claude default is available. {{reason}}",
     "provider_model_unavailable": "The selected model is no longer available.",
     "provider_capability_unsupported": "This model doesn't support the requested input or reasoning setting.",
     "provider_endpoint_invalid": "Check the Base URL. Plain HTTP is supported for localhost/loopback only; remote connections need HTTPS.",

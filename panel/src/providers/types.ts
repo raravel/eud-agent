@@ -122,6 +122,7 @@ export interface ProviderStatus {
 }
 
 export interface ProviderSettingsView {
+  catalogError?: string;
   provider: ProviderId;
   status: ProviderStatus;
   models: ProviderModel[];
@@ -134,6 +135,7 @@ export interface ProviderSettingsView {
 }
 
 export interface SessionModelSettings {
+  catalogError?: string;
   provider: ProviderId;
   models: ProviderModel[];
   selectedModel: string;

@@ -1050,6 +1050,19 @@ export default function App() {
     [],
   );
 
+  const applyProviderCatalog = useCallback((view: Awaited<ReturnType<typeof providerSettingsGet>>) => {
+    const { provider, models, catalogError } = view;
+    setProviderModels((current) => ({ ...current, [provider]: models }));
+    if (provider === "claude-code") {
+      setProviderErrors((current) => {
+        if (!catalogError && !current[provider]?.startsWith("catalog:")) return current;
+        return {
+          ...current,
+          [provider]: catalogError ? `catalog:${catalogError}` : undefined,
+        };
+      });
+    }
+  }, []);
   const loadProviderCatalog = useCallback(async (provider: ProviderId) => {
     const view = await providerSettingsGet(provider);
     setProviderStatuses((current) =>
@@ -1057,10 +1070,7 @@ export default function App() {
         status.provider === provider ? view.status : status,
       ),
     );
-    setProviderModels((current) => ({
-      ...current,
-      [provider]: view.models,
-    }));
+    applyProviderCatalog(view);
     setProviderSelectedModels((current) => ({
       ...current,
       [provider]: view.selectedModel ?? undefined,
@@ -1086,7 +1096,7 @@ export default function App() {
       [provider]: view.hasApiKey,
     }));
     return view.models;
-  }, []);
+  }, [applyProviderCatalog]);
   const loadProviders = useCallback(async () => {
     setProviderSettingsBusy(true);
     try {
@@ -1152,10 +1162,7 @@ export default function App() {
             reasoning,
             true,
           );
-          setProviderModels((current) => ({
-            ...current,
-            [provider]: view.models,
-          }));
+          applyProviderCatalog(view);
           setProviderSelectedModels((current) => ({
             ...current,
             [provider]: model,
@@ -1171,7 +1178,7 @@ export default function App() {
         setProviderSettingsBusy(false);
       }
     },
-    [providerStatuses, selectedSlot],
+    [applyProviderCatalog, providerStatuses, selectedSlot],
   );
 
   const loadAppSettings = useCallback(async () => {
@@ -3400,10 +3407,7 @@ export default function App() {
           selectedAsDefault,
         );
 
-        setProviderModels((current) => ({
-          ...current,
-          [provider]: view.models,
-        }));
+        applyProviderCatalog(view);
         setProviderSelectedModels((current) => ({
           ...current,
           [provider]: model,
@@ -3419,7 +3423,7 @@ export default function App() {
         setProviderBusy(undefined);
       }
     },
-    [providerStatuses, refreshSetup, setProviderError],
+    [applyProviderCatalog, providerStatuses, refreshSetup, setProviderError],
   );
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -4057,6 +4061,9 @@ export default function App() {
         ? {
             provider: defaultProvider,
             models: draftModels,
+            catalogError: providerErrors[defaultProvider]?.startsWith("catalog:")
+              ? providerErrors[defaultProvider]?.slice("catalog:".length)
+              : undefined,
             selectedModel: draftSelectedModel,
             selectedReasoning: providerSelectedReasoning[defaultProvider],
           }

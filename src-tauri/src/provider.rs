@@ -430,6 +430,8 @@ pub fn default_binding(config: &crate::config::Config) -> Result<ProviderBinding
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProviderSettingsView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_error: Option<ProviderStatusCode>,
     pub provider: ProviderId,
     pub status: ProviderStatus,
     pub models: Vec<ProviderModel>,
@@ -445,6 +447,8 @@ pub struct ProviderSettingsView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionModelSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_error: Option<ProviderStatusCode>,
     pub provider: ProviderId,
     pub models: Vec<ProviderModel>,
     pub selected_model: String,

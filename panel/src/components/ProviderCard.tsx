@@ -31,6 +31,7 @@ import {
   PROVIDER_LABELS,
   REASONING_LABELS,
   providerErrorCopy,
+  catalogWarningCopy,
 } from "@/providers/providerCopy";
 import type {
   ProviderAvailability,
@@ -153,7 +154,9 @@ export function ProviderCard({
     : providerErrorCopy(error ?? status.detailCode, status.provider);
   // A ready provider's own detail code is not an error, but a failed operation
   // on it (a catalog that could not be loaded) still is.
-  const readyError = providerErrorCopy(error, status.provider);
+  const readyError = error?.startsWith("catalog:")
+    ? catalogWarningCopy(error.slice("catalog:".length), models.some((m) => m.model !== "provider-default"))
+    : providerErrorCopy(error, status.provider);
   const modelsEmpty =
     status.availability === "ready" &&
     status.provider !== "ollama" &&

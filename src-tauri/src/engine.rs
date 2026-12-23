@@ -6043,10 +6043,10 @@ impl SessionEngineManager {
             .sessions
             .load(session_id)
             .map_err(|error| AgentEngineError::new(error.to_string()))?;
-        let mut models = self
+        let (mut models, catalog_error) = self
             .inner
             .provider_service
-            .catalog(record.provider_binding.provider)
+            .catalog_with_status(record.provider_binding.provider)
             .await
             .map_err(AgentEngineError::new)?;
         if record.provider_binding.provider == crate::provider::ProviderId::Ollama
@@ -6084,6 +6084,7 @@ impl SessionEngineManager {
             return Err(AgentEngineError::new("provider_model_unavailable"));
         }
         Ok(crate::provider::SessionModelSettings {
+            catalog_error,
             provider: record.provider_binding.provider,
             models,
             selected_model: record.provider_binding.model,
@@ -6118,16 +6119,20 @@ impl SessionEngineManager {
         } else {
             model
         };
-        let models = if record.provider_binding.provider == crate::provider::ProviderId::Ollama {
-            vec![crate::ollama::provider_model(&model, Some(&model))
-                .map_err(AgentEngineError::new)?]
-        } else {
-            self.inner
-                .provider_service
-                .catalog(record.provider_binding.provider)
-                .await
-                .map_err(AgentEngineError::new)?
-        };
+        let (models, catalog_error) =
+            if record.provider_binding.provider == crate::provider::ProviderId::Ollama {
+                (
+                    vec![crate::ollama::provider_model(&model, Some(&model))
+                        .map_err(AgentEngineError::new)?],
+                    None,
+                )
+            } else {
+                self.inner
+                    .provider_service
+                    .catalog_with_status(record.provider_binding.provider)
+                    .await
+                    .map_err(AgentEngineError::new)?
+            };
         let selected = models
             .iter()
             .find(|candidate| candidate.model == model)
@@ -6154,6 +6159,7 @@ impl SessionEngineManager {
             .map_err(|error| AgentEngineError::new(error.to_string()))?;
         self.unregister_worker(session_id).await;
         Ok(crate::provider::SessionModelSettings {
+            catalog_error,
             provider: record.provider_binding.provider,
             models,
             selected_model: record.provider_binding.model,

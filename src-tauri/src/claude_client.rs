@@ -3,11 +3,11 @@ mod catalog;
 mod credentials;
 
 pub use adapter::ProductionClaudeCodeAdapter;
-pub(crate) use catalog::fetch_catalog;
+pub(crate) use catalog::{clear_catalog, discover};
 #[cfg(test)]
 use catalog::CLAUDE_PROVIDER_DEFAULT;
 pub use catalog::{bound_model, provider_default_model};
-pub(crate) use credentials::{access_token, stored_credential_present};
+pub(crate) use credentials::stored_credential_present;
 
 use crate::provider::ProviderModel;
 

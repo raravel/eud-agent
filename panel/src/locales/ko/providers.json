@@ -50,6 +50,8 @@
     "provider_credential_missing": "API 키 또는 OAuth 로그인이 필요합니다.",
     "provider_credential_store_unavailable": "{{store}}에 로그인 정보를 저장하지 못했습니다. 앱을 다시 시작한 뒤 로그인해 주세요.",
     "provider_catalog_unavailable": "모델 목록을 불러오지 못했습니다. 다시 시도해 주세요.",
+    "cachedCatalog": "마지막으로 불러온 모델 목록을 표시합니다. {{reason}}",
+    "defaultCatalog": "모델 목록을 불러오지 못해 Claude 기본 모델만 표시합니다. {{reason}}",
     "provider_model_unavailable": "선택한 모델이 더 이상 제공되지 않습니다.",
     "provider_capability_unsupported": "이 모델은 요청한 입력이나 추론 설정을 지원하지 않습니다.",
     "provider_endpoint_invalid": "Base URL을 확인해 주세요. 로컬 HTTP는 localhost/loopback만, 원격 연결은 HTTPS만 지원합니다.",

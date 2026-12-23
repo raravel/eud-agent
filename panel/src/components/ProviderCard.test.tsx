@@ -77,6 +77,32 @@ describe("ProviderCard", () => {
     );
   });
 
+  it("explains why Claude is showing the last successful catalog", async () => {
+    renderCard({ ...readyCodex, provider: "claude-code" }, {
+      models: [{
+        provider: "claude-code", model: "claude-test", displayName: "Claude Test",
+        description: "", isDefault: true,
+        capabilities: {
+          vision: true, toolCalls: true, strictStructuredOutput: true,
+          reasoningLevels: [], nativeCompaction: true, hostedWebSearch: true,
+        },
+      }],
+      error: "catalog:provider_rate_limited",
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("마지막으로 불러온 모델 목록");
+    expect(screen.getByRole("alert")).toHaveTextContent("요청 한도");
+    await userEvent.click(screen.getByRole("combobox", { name: "기본 모델" }));
+    expect(screen.getByRole("option", { name: "Claude Test" })).toBeEnabled();
+  });
+
+  it("does not claim to have a cached list before the first successful load", () => {
+    renderCard({ ...readyCodex, provider: "claude-code" }, {
+      error: "catalog:provider_auth_expired",
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("Claude 기본 모델만");
+    expect(screen.getByRole("alert")).toHaveTextContent("로그인이 만료");
+  });
+
   it("shows a failed catalog load on a connected provider", () => {
     renderCard(readyCodex, {
       models: [],

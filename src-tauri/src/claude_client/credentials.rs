@@ -4,8 +4,8 @@
 //! refresh, so a second refresher racing the CLI (or losing a rotated pair it failed to write
 //! back) makes the server reject the stored refresh token, after which the CLI clears the pair
 //! and every turn fails until the user logs in again. The app therefore never refreshes or
-//! writes the credential: an expired access token only degrades the catalog to the CLI-managed
-//! default, and the CLI refreshes the pair itself on its next turn. Tokens are never logged.
+//! writes the credential itself. Catalog discovery can start the CLI and reread its
+//! credential once. Tokens are never logged.
 //!
 //! On macOS the CLI keeps the pair in the login Keychain instead of the file (see
 //! `keychain`); the file remains the fallback it uses when the Keychain is unavailable.

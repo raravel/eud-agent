@@ -1147,6 +1147,7 @@ function toProviderModels(value: unknown): ProviderModel[] {
 function toProviderSettingsView(value: unknown): ProviderSettingsView {
   if (
     !isObject(value) ||
+    (value.catalogError !== undefined && typeof value.catalogError !== "string") ||
     !isProviderId(value.provider) ||
     !isProviderStatus(value.status) ||
     !Array.isArray(value.models) ||
@@ -1177,6 +1178,7 @@ function toProviderSettingsView(value: unknown): ProviderSettingsView {
 function toSessionModelSettings(value: unknown): SessionModelSettings {
   if (
     !isObject(value) ||
+    (value.catalogError !== undefined && typeof value.catalogError !== "string") ||
     !isProviderId(value.provider) ||
     !Array.isArray(value.models) ||
     !value.models.every(isProviderModel) ||
@@ -1189,6 +1191,7 @@ function toSessionModelSettings(value: unknown): SessionModelSettings {
     throw new Error("invalid session model settings response");
   }
   return {
+    ...(value.catalogError ? { catalogError: value.catalogError } : {}),
     provider: value.provider,
     models: value.models as ProviderModel[],
     selectedModel: value.selectedModel,

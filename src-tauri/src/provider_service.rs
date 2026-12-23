@@ -404,6 +404,7 @@ impl ProviderService {
                 ProviderId::ClaudeCode => {
                     let started = {
                         let _guard = service.inner.claude_lock.lock().await;
+                        crate::claude_client::clear_catalog(&service.inner.dirs);
                         let dirs = service.inner.dirs.clone();
                         tokio::task::spawn_blocking(move || crate::claude_auth::login_start(&dirs))
                             .await
@@ -569,6 +570,7 @@ impl ProviderService {
                 tokio::task::spawn_blocking(move || crate::claude_auth::logout(&dirs))
                     .await
                     .map_err(|_| "provider_transport_closed".to_string())??;
+                crate::claude_client::clear_catalog(&self.inner.dirs);
             }
             ProviderId::Antigravity => {
                 let _guard = self.inner.antigravity_lock.lock().await;
@@ -587,13 +589,20 @@ impl ProviderService {
     }
 
     pub async fn catalog(&self, provider: ProviderId) -> Result<Vec<ProviderModel>, String> {
+        Ok(self.catalog_with_status(provider).await?.0)
+    }
+
+    pub(crate) async fn catalog_with_status(
+        &self,
+        provider: ProviderId,
+    ) -> Result<(Vec<ProviderModel>, Option<ProviderStatusCode>), String> {
         let config = self
             .inner
             .dirs
             .load_config()
             .map_err(|_| "provider_protocol_changed".to_string())?;
         let selected = config.providers.default_model(provider);
-        match provider {
+        let models = match provider {
             ProviderId::Codex => {
                 let _guard = self.inner.codex_lock.lock().await;
                 let launch = crate::codex_client::resolve_codex_launch_config(&self.inner.dirs)
@@ -644,25 +653,12 @@ impl ProviderService {
                     .collect())
             }
             ProviderId::ClaudeCode => {
-                // Hold the profile lock across the credential read, not the catalog fetch. The
-                // CLI alone refreshes the pair: an expired token degrades to the default below.
-                let token = {
-                    let _guard = self.inner.claude_lock.lock().await;
-                    crate::claude_client::access_token(&self.inner.dirs.claude_config_dir())
-                };
-                let token = match token {
-                    Ok(token) => token,
-                    Err(_) => return Ok(crate::claude_client::provider_managed_models(selected)),
-                };
-                let live =
-                    crate::claude_client::fetch_catalog(&self.inner.client, &token, selected).await;
-                drop(token);
-                // Live discovery is an enrichment: any failure degrades to CLI-selected default.
-                Ok(
-                    live.unwrap_or_else(|_| {
-                        crate::claude_client::provider_managed_models(selected)
-                    }),
-                )
+                // Serialize refresh and cache replacement with account changes.
+                let _guard = self.inner.claude_lock.lock().await;
+                let (models, error) =
+                    crate::claude_client::discover(&self.inner.dirs, &self.inner.client, selected)
+                        .await;
+                return Ok((models, error.as_deref().map(status_code)));
             }
             ProviderId::Antigravity => {
                 let credential =
@@ -686,7 +682,8 @@ impl ProviderService {
                 .map(|model| crate::ollama::provider_model(model, selected))
                 .transpose()
                 .map(|model| model.into_iter().collect()),
-        }
+        }?;
+        Ok((models, None))
     }
 
     async fn version_channel(&self, provider: ProviderId) -> (Option<String>, Option<String>) {
@@ -724,10 +721,10 @@ impl ProviderService {
             .load_config()
             .map_err(|_| "provider_protocol_changed".to_string())?;
         let status = self.status_for(provider).await?;
-        let models = if status.availability.is_ready() {
-            self.catalog(provider).await?
+        let (models, catalog_error) = if status.availability.is_ready() {
+            self.catalog_with_status(provider).await?
         } else {
-            Vec::new()
+            (Vec::new(), None)
         };
         let (version, channel) = self.version_channel(provider).await;
         let base_url =
@@ -741,6 +738,7 @@ impl ProviderService {
             .read_secret(provider, "api-key")
             .is_ok_and(|key| key.is_some());
         Ok(ProviderSettingsView {
+            catalog_error,
             provider,
             status,
             models,
@@ -770,10 +768,13 @@ impl ProviderService {
         } else {
             model
         };
-        let models = if provider == ProviderId::Ollama {
-            vec![crate::ollama::provider_model(&model, Some(model.as_str()))?]
+        let (models, catalog_error) = if provider == ProviderId::Ollama {
+            (
+                vec![crate::ollama::provider_model(&model, Some(model.as_str()))?],
+                None,
+            )
         } else {
-            self.catalog(provider).await?
+            self.catalog_with_status(provider).await?
         };
         let selected_model = models
             .iter()
@@ -840,6 +841,7 @@ impl ProviderService {
             .read_secret(provider, "api-key")
             .is_ok_and(|key| key.is_some());
         Ok(ProviderSettingsView {
+            catalog_error,
             provider,
             status: ProviderStatus {
                 selected_as_default: config.default_provider == Some(provider),
