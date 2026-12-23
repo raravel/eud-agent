@@ -172,8 +172,8 @@ pub struct ChatRequest {
     /// The user turned on the requirements interview for this one message.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clarify: bool,
-    /// Explicit per-skill ON (`true`) or OFF (`false`) keyed by registry id.
-    /// An absent id leaves that skill's durable branch selection unchanged.
+    /// Skills the user turned on (`true`) for this one message, keyed by
+    /// registry id. Only luck-defense keeps its ON/OFF for later messages.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub skill_selections: std::collections::BTreeMap<String, bool>,
 }

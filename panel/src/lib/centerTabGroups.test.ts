@@ -3,8 +3,10 @@ import { describe, expect, it } from "vitest";
 import {
   centerTabForKey,
   emptyCenterTabGroup,
+  loadCenterTabGroups,
   parseCenterTabGroups,
   pruneCenterTabGroups,
+  saveCenterTabGroups,
 } from "./centerTabGroups";
 
 const key = (init: Partial<KeyboardEvent>) => ({
@@ -73,5 +75,55 @@ describe("center tab group storage", () => {
       new Set(["live", "empty"]),
     );
     expect(pruned).toEqual({ live: kept });
+  });
+});
+
+describe("center tab group layouts", () => {
+  it("keeps a stored layout and drops a malformed one", () => {
+    const layout = {
+      root: {
+        kind: "split",
+        id: "s",
+        direction: "horizontal",
+        a: { kind: "leaf", id: "g1", tabs: ["chat"], active: "chat" },
+        b: { kind: "leaf", id: "g2", tabs: ["src/a.eps"], active: "src/a.eps" },
+      },
+      focused: "g2",
+    };
+    const groups = parseCenterTabGroups(
+      JSON.stringify({
+        s1: { documents: ["src/a.eps"], active: "src/a.eps", layout },
+        s2: { documents: [], active: "chat", layout: { root: "broken" } },
+      }),
+    );
+    expect(groups.s1.layout).toEqual(layout);
+    expect(groups.s2.layout).toBeUndefined();
+  });
+
+  it("reads the old key until the new one is written, then never again", () => {
+    localStorage.clear();
+    const old = { s1: { ...emptyCenterTabGroup(), documents: ["src/a.eps"] } };
+    localStorage.setItem("eud-agent.centerTabs/1:P", JSON.stringify(old));
+    expect(loadCenterTabGroups("P").s1.documents).toEqual(["src/a.eps"]);
+    saveCenterTabGroups("P", {});
+    expect(loadCenterTabGroups("P")).toEqual({});
+    expect(localStorage.getItem("eud-agent.centerTabs/1:P")).not.toBeNull();
+  });
+
+  it("treats a split layout as worth keeping", () => {
+    const split = {
+      ...emptyCenterTabGroup(),
+      layout: {
+        root: {
+          kind: "split" as const,
+          id: "s",
+          direction: "vertical" as const,
+          a: { kind: "leaf" as const, id: "a", tabs: ["chat"], active: "chat" },
+          b: { kind: "leaf" as const, id: "b", tabs: ["virtual:plan"], active: "virtual:plan" },
+        },
+        focused: "a",
+      },
+    };
+    expect(pruneCenterTabGroups({ live: split }, new Set(["live"]))).toEqual({ live: split });
   });
 });

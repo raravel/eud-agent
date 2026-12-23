@@ -1,9 +1,12 @@
 /**
  * Center-column tab groups, one per session: the documents, reference
- * articles and DAT wiki / 사운드 tabs a session opened, plus the tab it last
- * showed. Switching sessions swaps the whole group, and the groups persist per
- * project in localStorage so they come back after a restart.
+ * articles and DAT wiki / 사운드 tabs a session opened, the tab it last
+ * showed, and how its tabs were split into editor groups. Switching sessions
+ * swaps the whole group, and the groups persist per project in localStorage
+ * so they come back after a restart.
  */
+
+import { parseCenterLayout, type CenterLayout } from "./centerLayout";
 
 export interface CenterTabReference {
   /** The tab id (`reference:<url or hit id>`). */
@@ -19,11 +22,15 @@ export interface CenterTabGroup {
   datWiki: boolean;
   sounds: boolean;
   active: string;
+  /** The editor-group layout; absent in groups stored before splitting. */
+  layout?: CenterLayout;
 }
 
 export type CenterTabGroups = Record<string, CenterTabGroup>;
 
-const STORAGE_PREFIX = "eud-agent.centerTabs/1:";
+/** Before editor groups: one tab strip per session. Read once, never written. */
+const LEGACY_STORAGE_PREFIX = "eud-agent.centerTabs/1:";
+const STORAGE_PREFIX = "eud-agent.centerTabs/2:";
 
 export function emptyCenterTabGroup(): CenterTabGroup {
   return { documents: [], references: [], datWiki: false, sounds: false, active: "chat" };
@@ -45,13 +52,16 @@ function parseGroup(value: unknown): CenterTabGroup | null {
           : [];
       })
     : [];
-  return {
+  const group: CenterTabGroup = {
     documents: strings(raw.documents),
     references,
     datWiki: raw.datWiki === true,
     sounds: raw.sounds === true,
     active: typeof raw.active === "string" ? raw.active : "chat",
   };
+  const layout = parseCenterLayout(raw.layout);
+  if (layout) group.layout = layout;
+  return group;
 }
 
 export function parseCenterTabGroups(text: string | null): CenterTabGroups {
@@ -77,7 +87,8 @@ export function isEmptyCenterTabGroup(group: CenterTabGroup): boolean {
     group.references.length === 0 &&
     !group.datWiki &&
     !group.sounds &&
-    group.active === "chat"
+    group.active === "chat" &&
+    (group.layout === undefined || group.layout.root.kind === "leaf")
   );
 }
 
@@ -96,9 +107,15 @@ export function pruneCenterTabGroups(
   return next;
 }
 
+/**
+ * The project's stored groups. A project stored before editor groups is read
+ * from the old key (each session then shows one group); the old key is kept.
+ */
 export function loadCenterTabGroups(projectPath: string): CenterTabGroups {
   try {
-    return parseCenterTabGroups(localStorage.getItem(`${STORAGE_PREFIX}${projectPath}`));
+    const stored = localStorage.getItem(`${STORAGE_PREFIX}${projectPath}`);
+    if (stored !== null) return parseCenterTabGroups(stored);
+    return parseCenterTabGroups(localStorage.getItem(`${LEGACY_STORAGE_PREFIX}${projectPath}`));
   } catch {
     return {};
   }
@@ -106,9 +123,8 @@ export function loadCenterTabGroups(projectPath: string): CenterTabGroups {
 
 export function saveCenterTabGroups(projectPath: string, groups: CenterTabGroups): void {
   try {
-    const key = `${STORAGE_PREFIX}${projectPath}`;
-    if (Object.keys(groups).length === 0) localStorage.removeItem(key);
-    else localStorage.setItem(key, JSON.stringify(groups));
+    // Even an empty map is written: a missing key would read the old one.
+    localStorage.setItem(`${STORAGE_PREFIX}${projectPath}`, JSON.stringify(groups));
   } catch {
     // Tab persistence is a convenience; the open tabs stay in this window.
   }

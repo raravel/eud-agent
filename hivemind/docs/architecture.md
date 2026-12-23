@@ -1,5 +1,29 @@
 # Architecture
 
+## Screen text and the error line (2026-11-30)
+
+Session history showed the same two multiplayer mistakes in several projects: `eprintf` called
+under `getuserplayerid()` dropped the player whose machine ran it (rpg 2026-09-25, re-learned in
+thin-king), and `printAt` without the current player set to the local user showed text to one
+player only (rougelike-raise). eudplib's `eprintf`/`eprintln`/`eprintAll` open the error line
+through `raise_CCMU`, a `CreateUnit` with an emptied unit list (`string/cpprint.py`), and
+StringBuffer output checks `IsUserCP` (`string/strbuffer.py`). Three layers now carry it:
+`eps_idioms.md` holds the short rule for every EPS session and worker (message lines need CP =
+own player, a single plain-string `printAt` has no such check, the error line is opened on the
+shared path and overwritten locally at `0x640B60 + 218 * 12`, 218 bytes per line);
+`data/prompts/text_output.md` (`[text output]`) holds the shared/local error-line module and is
+added to task guidance by `selected_task_guidance` when the request uses an everyday text word or
+any context names an output API (`printAt`, `eprint`, `raise_CCMU`, `0x640B60`, 에러줄…); and
+every build appends `sync_lint::project_warnings`: a lexical scan of `src/**/*.eps` that warns
+(never fails) on `eprintf`/`eprintln`/`eprintAll`/`raise_CCMU`/`CreateUnit`/`CreateUnitWithProperties`
+inside an `if` on `getuserplayerid()`/`IsUserCP()` or a name bound to it, its `else` chain, or the
+rest of a block after such a branch's early `return`/`break`/`continue`, with an argument naming
+the local player, or (`eprintf`/`eprintln`, or a `CurrentPlayer` argument) after
+`setcurpl` from the local player, at most 20 per build; the `f_` spellings count too. It found
+no hit in the current user projects and does catch rpg's pre-fix `whereview`. It
+does not follow calls into other functions. `[completion]` asks for a 2-or-more-player check
+whenever a turn changed screen text or local-condition code, since map tests run one player.
+
 ## HTML preview in the file viewer (2026-11-25)
 
 A project `.html`/`.htm` file opened from the file tree, Quick Open or a file link renders in its
@@ -20,7 +44,7 @@ The page reaches no app command because its origin is opaque: Tauri refuses `ipc
 verified live, with the invoke key in the frame). `localStorage` and cookies do not work there.
 A small script appended to each page keeps project links in the frame and posts other http(s) links to
 the panel, which opens them in the system browser only while the frame has the focus and a user
-activation is live, at most one per second. Only the page of the tab on screen runs; it reloads when
+activation is live, at most one per second. Only the page of a tab on screen (its group's active tab) runs; it reloads when
 shown again and whenever the file list reloads (a finished turn included). Keyboard shortcuts of the
 panel do not work while the page has the focus, and media is served without byte ranges. The phone
 and the agent's browser tools are unchanged.
@@ -217,7 +241,7 @@ names the in-game checks.
 Multiplayer (2026-12-08, runner `v0.1.10-eud.3`): a JavaScript test with `// @players N` (2-8, the
 map's first N human slots) or `// @players P1:alice, P3:bob` is played as N separate `LiveGame`s, one
 per human, each with its own local player, joined in one JVM by an in-memory lockstep exchange
-(`LockstepHub`; no latency, loss or drop) and stepped on one thread with one shared `GameData` (each
+(`LockstepHub`; no latency or loss) and stepped on one thread with one shared `GameData` (each
 game keeps its own unit-finder counter, readable at `0x6BD3D0`). The test file runs in every game's
 script runtime; `test(t)` runs as one generator per game in lockstep, human 1's leading (its `t`
 calls act and are recorded) and the others replaying human 1's results in order, so `game.*` set-up
@@ -230,6 +254,18 @@ game's Sync records are compared as the client does; the first mismatch ends the
 a plain `map_test_run` (`players`, default 2) run with `--players 2`, capped by the map's human slots,
 so a shared change under a local-player condition is caught without a test. Reports add `players`
 and `playerScreens`.
+
+Leaving (2026-12-08, runner `v0.1.10-eud.4`): `t.player(k).leave()` makes human k quit and `.drop()`
+makes the others drop it, without the waiting dialog. `LockstepHub::depart` records the step after the
+turns k already sent; as `LanTurnTransport` does, every other game takes those turns, then k's Leave
+Game command (`0x57`, reason byte 3 or 6) placed before that step's turns, and the steps go on without
+k, whose own game is no longer stepped. The engine's `PlayerDeparture.leave` then applies it (player
+type 10, units neutral or killed, k's trigger records cleared); the client's own departure handling
+(display refresh, session notice) is not emulated. When the leading copy's human leaves, the copy of
+the first human still in the game leads from the next call on (it made the same calls); input or
+reads of a departed human are a `player_left` problem, plain `t.*` included once human 1 left, and
+`t.player(k)` gains `deaths`/`memory`/`units`. Reports add `players[].left {frame, reason}`; a run
+whose humans all left stops as `game_ended`. The crash check after a build never leaves.
 
 ## Interface language (2026-11-13)
 
@@ -970,13 +1006,19 @@ plus one line. The registry parses frontmatter `name`/`description` and the
 first `# ` heading as the Korean title, and `skill_list` returns
 `{id, title, description}` to the panel as the single source of truth.
 
-`SkillSelectionChanged { skill, enabled }` records one skill's explicit ON/OFF
-per client turn; events persisted before the registry have no `skill` and mean
-`luck-defense`. Several skills can be ON. Every main EPS turn assembles one
-`[active skill]` section with a `[skill: <id>]` block per active skill in
-registry order, so its hash-based resend covers the combination. Luck-defense
-keeps the scoped routing below; every other skill is active only by explicit ON
-and contributes its whole body (no keyword or build-warning activation).
+A skill is picked for one message (user decision 2026-12-10: a release skill kept
+per project followed the user into new sessions and released a map nobody asked to
+release). The composer stores no selection: sending clears the chips and the picker,
+and only a retry or edit of that message restores them. The engine holds the picked
+skills for that request (`turn_skills`, replaced by every chat request; plan feedback
+and approval continue the same request) and sends one `[active skill]` section with a
+`[skill: <id>]` block per skill in registry order, whole body, also when the
+conversation already received the same text. Later messages carry none; the text only
+remains in the conversation, and `core.md` says it does not apply to them. There is no
+keyword or build-warning activation. Luck-defense (hidden) alone keeps a durable
+ON/OFF, `SkillSelectionChanged { skill, enabled }`, for the scoped routing below;
+events of other skills in older sessions are ignored, and events persisted before the
+registry have no `skill` and mean `luck-defense`.
 Workers keep only the luck-defense marker guidance.
 
 ## Scoped luck-defense workflow authority (2026-10-02)
@@ -991,9 +1033,7 @@ the projection for recovery and remain advisory: they are never permission,
 proof of a build, or proof of gameplay.
 
 The manual `ChatRequest.skillSelections` entry is tri-state per skill id. ON
-sends `true`; an explicit OFF sends `false`; an untouched or already-settled OFF
-omits the id. A
-visible persisted ON is sent as `true` on a fresh manual request. Retry
+sends `true`; an explicit OFF sends `false`; an untouched skill omits the id. Retry
 and edit preserve the captured directive and `clientTurnId`, with the
 captured retry directive taking precedence over a later UI callback. A message
 sent while a turn runs steers it and carries no selection. Synthetic
@@ -1475,12 +1515,23 @@ the focused pane, and another pane waiting for an answer or plan review shows "�
 event that creates a worker session opens it in a new pane beside its parent while fewer than 4
 panes are open.
 
-The center tab strip belongs to a session (`lib/centerTabGroups.ts`): the documents, reference
-articles, DAT 위키 and 사운드 tabs a session opened and the tab it last showed form its group, and
-selecting another session (a sidebar pick or a focused pane) swaps the whole group. Groups persist
-per project in localStorage (`eud-agent.centerTabs/1:<projectPath>`), dropping deleted sessions and
-files that no longer exist. Alt+1..8 picks a tab by position, Alt+9 the last, Ctrl+PageUp/PageDown
-cycle with wrap-around, Ctrl+W closes, and a middle click closes a tab.
+The center column is an editor-group layout (2026-12-07, `lib/centerLayout.ts`,
+`CenterGroupView.tsx`): a binary tree of at most 4 groups, each with its own tab strip, active tab
+and resizable split. Every open tab, the 대화 tab included, lives in exactly one group; reopening a
+tab focuses the group holding it, and a new tab opens in the focused group. A tab dragged onto
+another strip moves there (or reorders), onto the outer quarter of a group's surface splits that
+group toward that side (a drop layer covers the surface, iframes included, and previews the zone),
+and onto its middle moves into that group; the tab context menu splits right or down without
+dragging. A group whose last tab closes or leaves closes, and `reconcileCenterLayout` fits the
+layout to the open tabs after every change. 대화 cannot be closed. The composer stays below every
+group, shared as before. The center tabs belong to a session (`lib/centerTabGroups.ts`): the
+documents, reference articles, DAT 위키 and 사운드 tabs a session opened and its group layout form
+its tab group, and selecting another session (a sidebar pick or a focused pane) swaps the whole
+group. Groups persist per project in localStorage (`eud-agent.centerTabs/2:<projectPath>`; a
+project without that key is read once from `/1` as one group per session, and `/1` is kept),
+dropping deleted sessions and files that no longer exist. In the focused group Alt+1..8 picks a
+tab by position, Alt+9 the last, Ctrl+PageUp/PageDown cycle with wrap-around, Ctrl+W closes, and a
+middle click closes a tab; Ctrl+Alt+Arrow focuses the neighbouring group.
 
 Active workers list beneath their parent in independently collapsible sidebar lists. Disclosure
 does not change conversation focus; matching search opens its parent group. On a transition out of

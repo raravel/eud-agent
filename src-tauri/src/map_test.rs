@@ -38,7 +38,7 @@ const MAX_ENGINE_FILES: usize = 4_000;
 const MAX_ENGINE_BYTES: u64 = 768 * 1024 * 1024;
 
 /// The fork release holding the SC:R mod and the runner built for [`ENGINE_VERSION`].
-pub const MOD_RELEASE: &str = "v0.1.10-eud.3";
+pub const MOD_RELEASE: &str = "v0.1.10-eud.4";
 
 /// A jar of [`MOD_RELEASE`], downloaded from the fork's release and put on the class path in this order.
 struct ModJar {
@@ -56,8 +56,8 @@ const MOD_JARS: [ModJar; 4] = [
     },
     ModJar {
         file: "eud-runner.jar",
-        sha256: "ed0f441dac40a2d85fe6ead678cabf1dea03403c87c094fd4c47f62a5573536f",
-        bytes: 156_944,
+        sha256: "9a04b051d4dfc3ed5cfbdefff35ce2752c0941254fa79ab41ecfc11e3879c673",
+        bytes: 160_342,
     },
     ModJar {
         file: "scr-enhanced-script.jar",
@@ -72,7 +72,7 @@ const MOD_JARS: [ModJar; 4] = [
 ];
 
 /// The install folder name: one immutable bundle per pinned engine and mod release.
-pub const BUNDLE: &str = "sc4j-0.1.9+scr-v0.1.10-eud.3";
+pub const BUNDLE: &str = "sc4j-0.1.9+scr-v0.1.10-eud.4";
 const MARKER: &str = ".maptest-install.json";
 const RUNNER_MAIN: &str = "org.fogofwarlabs.sc4j.scr.eud.runner.RunnerMain";
 
