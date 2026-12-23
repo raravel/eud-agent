@@ -141,6 +141,7 @@
 - Unchanged DAT families emit no generated plugin.
 - Preserve source-verified address, delta, byte order, requirement capacity, and TBL encoding rules.
 - Hold a project-scoped build marker for the full euddraft process.
+- `run_process_tree` never waits without bound for output: once the process tree is gone its pipes get `DRAIN_GRACE` (5 s) to close, then the pending read is cancelled and the output read so far is returned with a note on stderr. Another process can hold a duplicate of the write end (2026-12-10: a StarCraft multi-instance launcher held euddraft's pipes and `build_run`, with every later tool call of the session, hung). Never go back to an unbounded `join` or `read_to_end` on a child's pipes.
 - Build success requires exit success and a fresh expected output map.
 - Surface structured file/line diagnostics; never suppress or special-case a compiler symptom.
 - One euddraft traceback or `warn_with_traceback` stack is one diagnostic located at its innermost project frame; epScript `[Error N] Module "m" Line n` lines keep their source file/line. Warnings are reported separately and never fail a build; `ok` depends only on errors, exit status, and a fresh output map.
@@ -149,6 +150,7 @@
 - Map/sound writes refuse while the build marker is held.
 - Every build loads the generated `ChkSectionGuard.py` first. eudplib ends the CHK with a fake `ISOM` section of random negative length; when that jump lands inside the CHK, StarCraft's section walk cycles and the game hangs listing the map's folder. The guard redraws it until `len + size < 0`, before freeze keys its protection to the CHK. Never repair it by patching the frozen output.
 - An output map whose MPQ block table exceeds 2^18 (262,144) entries fails the build: StarCraft reports it as an invalid or corrupt scenario. freeze writes a decoy block table sized by the compressed CHK (≈ 4.18 MB compressed is the boundary; in game 257,169 entries opened and 263,660 did not), so object count is only a proxy. From 90% of the limit a successful build warns. The error names the recovery (fewer objects, or `[freeze]` `freeze : 0`); it never disables freeze itself.
+- Every build appends `sync_lint` warnings for shared actions (`eprintf`/`eprintln`/`eprintAll`/`raise_CCMU`/`CreateUnit*`) under a local-player condition. They are warnings only and never change `ok`; the scan is lexical and best-effort, so the prompt rule (`eps_idioms.md`, `[text output]`) stays the primary guard. Never teach calling `eprintf`-family helpers under `getuserplayerid()`/`IsUserCP()`: one player's error-line text is `raise_CCMU(p)` on the shared path plus a local overwrite of `0x640B60 + 218 * 12`.
 - A release version lives ONLY in the build output: `settings.outputTitle` makes the generated `OutputTitle.py` rewrite the output map's SPRP scenario name; no plugin is emitted without it. Never edit the source map's title or `SPRP` to show a version — that stays the Map properties request's.
 
 ## Release (배포)

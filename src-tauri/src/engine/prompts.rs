@@ -4,6 +4,7 @@ pub(super) const MAP_LOCATION_GUIDE: &str = include_str!("../data/prompts/map_lo
 const EPS_IDIOMS: &str = include_str!("../data/prompts/eps_idioms.md");
 const DIRECT_PYTHON_GUIDE: &str = include_str!("../data/prompts/python.md");
 const AUDIO_SOUND_GUIDE: &str = include_str!("../data/prompts/audio.md");
+const TEXT_OUTPUT_GUIDE: &str = include_str!("../data/prompts/text_output.md");
 const BROWSER_GUIDE: &str = include_str!("../data/prompts/browser.md");
 const MAP_TEST_GUIDE: &str = include_str!("../data/prompts/map_test.md");
 const BROWSER_READ_ONLY_NOTE: &str = "[browser: read only]\nThis session may only open, navigate, read, wait for and close tabs. It cannot click, type, press keys, download, save or ask the user: where a page needs any of that (a sign-in, a form, a download, a check), stop and report the URL and what it needs in your final summary.";
@@ -268,8 +269,46 @@ fn first_principles_section() -> String {
 pub(super) fn selected_task_guidance(context: &[&str]) -> Option<String> {
     let mut python = false;
     let mut audio = false;
-    for text in context {
+    let mut text_output = false;
+    for (index, text) in context.iter().enumerate() {
         let text = text.to_lowercase();
+        // Code names select the guide from any context (sources named in a mention, the
+        // task state, a replayed transcript); everyday words only from the request itself,
+        // because project memory mentions text all the time.
+        text_output |= [
+            "printat",
+            "printfat",
+            "eprint",
+            "raise_ccmu",
+            "displaytext",
+            "stringbuffer",
+            "0x640b60",
+            "에러줄",
+            "에러 줄",
+            "오류줄",
+            "오류 줄",
+            "12번 줄",
+        ]
+        .iter()
+        .any(|signal| text.contains(signal));
+        if index == 0 {
+            text_output |= [
+                "텍스트",
+                "글자",
+                "문구",
+                "출력",
+                "메시지",
+                "안내",
+                "알림",
+                "표시",
+                "방갈",
+            ]
+            .iter()
+            .any(|signal| text.contains(signal));
+            text_output |= text
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .any(|word| matches!(word, "text" | "message" | "hud" | "print" | "notice"));
+        }
         let words: Vec<_> = text
             .split(|c: char| !c.is_alphanumeric() && c != '_')
             .collect();
@@ -310,6 +349,9 @@ pub(super) fn selected_task_guidance(context: &[&str]) -> Option<String> {
     }
     if audio {
         parts.push(AUDIO_SOUND_GUIDE.trim());
+    }
+    if text_output {
+        parts.push(TEXT_OUTPUT_GUIDE.trim());
     }
     (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
@@ -355,6 +397,24 @@ mod tests {
             };
             assert!(selected.lines().any(|line| line == expected), "{context}");
         }
+    }
+
+    #[test]
+    fn text_output_guide_follows_the_request_and_code_names_in_context() {
+        for request in [
+            "2P 화면에도 안내 문구를 띄워줘",
+            "show the HUD text",
+            "에러줄에 위치를 써줘",
+        ] {
+            let selected = selected_task_guidance(&[request]).unwrap();
+            assert_eq!(selected.matches("[text output]").count(), 1, "{request}");
+        }
+        let selected =
+            selected_task_guidance(&["계속", "[transcript]\nsrc/ui.eps: eprintf(\"x\")"]).unwrap();
+        assert!(selected.lines().any(|line| line == "[text output]"));
+        // Everyday words in project memory alone do not select it.
+        assert!(selected_task_guidance(&["계속", "메모: 안내 문구는 짧게"]).is_none());
+        assert!(selected_task_guidance(&["유닛 체력을 두 배로"]).is_none());
     }
 
     #[test]

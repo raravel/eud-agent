@@ -413,6 +413,7 @@ export function SetupScreen({
                   status={selectedStatus}
                   selected
                   models={models[selectedStatus.provider]}
+                  modelsLoaded={models[selectedStatus.provider] !== undefined}
                   selectedModel={selectedModels[selectedStatus.provider]}
                   selectedReasoning={selectedReasoning[selectedStatus.provider]}
                   version={versions[selectedStatus.provider]}

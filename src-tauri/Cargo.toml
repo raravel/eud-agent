@@ -109,6 +109,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_Storage_Xps",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
     "Win32_System_JobObjects",
     "Win32_System_Memory",
     "Win32_System_Com",

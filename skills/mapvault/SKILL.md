@@ -42,6 +42,7 @@ Activate when the user selects this skill. MapVault keeps players' data between 
 7. Wire the calls the user wants into the map's own UI or triggers (a menu, a key, a unit at a location, a chat command):
    - `mapvault.save(p)` shows player p a save code; `mapvault.request_load(p)` shows the load challenge and the player's restore key lines arrive through chat. ESC closes either screen.
    - `mapvault.just_loaded(p)` is 1 once after a successful load; the restored values are already in the fields then. Apply them (stats, items, unlocks) there.
+   - MUST (both parts): keep this game's progress in separate variables (loaded value + gained this game), merged into the fields only right before `save`, because `just_loaded` replaces the fields and a mid-game load would erase this game's progress. And the site refuses a save code from a game where p did not load whenever p already has data for the map, so the map's save button must not call `save(p)` blindly: track a per-player loaded flag set on `just_loaded`; if unset, tell p and offer "load, then save" (open `request_load`, open `save` when `just_loaded` fires) or "save anyway" (first time, no record yet). `main.example.eps` shows the pattern.
    - While `mapvault.busy(p)` is 1 (seconds, during a save or load) do not change p's fields.
    - MSQC inputs for a new menu key or click are the map's own; `F7` and `F8` belong to the MapVault helper and must not be used by the map.
    - `mapvault.self_test()` prints OK/FAIL against the server's test vectors; offer it for a first in-game check.

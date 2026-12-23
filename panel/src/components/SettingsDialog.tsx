@@ -1045,6 +1045,9 @@ export function SettingsDialog({
                       status={selectedProviderStatus}
                       selected={selectedProviderStatus.selectedAsDefault}
                       models={providerModels[selectedProviderStatus.provider]}
+                      modelsLoaded={
+                        providerModels[selectedProviderStatus.provider] !== undefined
+                      }
                       selectedModel={selectedModels[selectedProviderStatus.provider]}
                       selectedReasoning={
                         selectedReasoning[selectedProviderStatus.provider]

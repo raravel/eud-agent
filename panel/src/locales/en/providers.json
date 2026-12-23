@@ -79,6 +79,7 @@
     "modelDefault": "Model default",
     "saveModel": "Save model",
     "selectModel": "Select a model",
+    "noModels": "{{provider}} returned no models. Select Refresh to load them again; if the list stays empty, sign out and back in, or check that your account can use a model.",
     "selectReasoning": "Select reasoning effort",
     "training": "Data training",
     "trainingUsed": "Used",
