@@ -1,5 +1,29 @@
 # Architecture
 
+## Screen text and the error line (2026-11-30)
+
+Session history showed the same two multiplayer mistakes in several projects: `eprintf` called
+under `getuserplayerid()` dropped the player whose machine ran it (rpg 2026-09-25, re-learned in
+thin-king), and `printAt` without the current player set to the local user showed text to one
+player only (rougelike-raise). eudplib's `eprintf`/`eprintln`/`eprintAll` open the error line
+through `raise_CCMU`, a `CreateUnit` with an emptied unit list (`string/cpprint.py`), and
+StringBuffer output checks `IsUserCP` (`string/strbuffer.py`). Three layers now carry it:
+`eps_idioms.md` holds the short rule for every EPS session and worker (message lines need CP =
+own player, a single plain-string `printAt` has no such check, the error line is opened on the
+shared path and overwritten locally at `0x640B60 + 218 * 12`, 218 bytes per line);
+`data/prompts/text_output.md` (`[text output]`) holds the shared/local error-line module and is
+added to task guidance by `selected_task_guidance` when the request uses an everyday text word or
+any context names an output API (`printAt`, `eprint`, `raise_CCMU`, `0x640B60`, 에러줄…); and
+every build appends `sync_lint::project_warnings`: a lexical scan of `src/**/*.eps` that warns
+(never fails) on `eprintf`/`eprintln`/`eprintAll`/`raise_CCMU`/`CreateUnit`/`CreateUnitWithProperties`
+inside an `if` on `getuserplayerid()`/`IsUserCP()` or a name bound to it, its `else` chain, or the
+rest of a block after such a branch's early `return`/`break`/`continue`, with an argument naming
+the local player, or (`eprintf`/`eprintln`, or a `CurrentPlayer` argument) after
+`setcurpl` from the local player, at most 20 per build; the `f_` spellings count too. It found
+no hit in the current user projects and does catch rpg's pre-fix `whereview`. It
+does not follow calls into other functions. `[completion]` asks for a 2-or-more-player check
+whenever a turn changed screen text or local-condition code, since map tests run one player.
+
 ## HTML preview in the file viewer (2026-11-25)
 
 A project `.html`/`.htm` file opened from the file tree, Quick Open or a file link renders in its

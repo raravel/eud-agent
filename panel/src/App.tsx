@@ -3126,6 +3126,35 @@ export default function App() {
     [],
   );
 
+  // The setup screen comes before any project is open, so `loadProviders`
+  // has not run yet: load the chosen provider's catalog here, once per
+  // provider (the card's refresh retries), or its model picker never shows.
+  const setupCatalogRequested = useRef(new Set<ProviderId>());
+  const setupProvider = setupNeedsEnvironment
+    ? setup?.defaultProvider ?? undefined
+    : undefined;
+  const setupProviderReady =
+    setupProvider !== undefined &&
+    (setupProvider === "ollama" ||
+      setup?.providers.find((status) => status.provider === setupProvider)
+        ?.availability === "ready");
+  const setupProviderModelsLoaded =
+    setupProvider !== undefined && providerModels[setupProvider] !== undefined;
+  useEffect(() => {
+    if (!setupProvider || !setupProviderReady || setupProviderModelsLoaded) return;
+    if (setupCatalogRequested.current.has(setupProvider)) return;
+    setupCatalogRequested.current.add(setupProvider);
+    loadProviderCatalog(setupProvider).catch((error: unknown) =>
+      setProviderError(setupProvider, error),
+    );
+  }, [
+    loadProviderCatalog,
+    setProviderError,
+    setupProvider,
+    setupProviderModelsLoaded,
+    setupProviderReady,
+  ]);
+
   const updateProviderStatus = useCallback((status: ProviderStatus) => {
     setProviderStatuses((current) =>
       current.map((candidate) =>

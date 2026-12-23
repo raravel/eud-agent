@@ -6,14 +6,22 @@
 //! terminates descendants as one unit. Unix children lead a new process group that
 //! is signalled as one unit on timeout, cancellation, and root exit.
 
+use std::fs::File;
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(20);
+/// How long the output pipes may stay open once the process tree is gone.
+/// Every descendant was killed with the tree, so a pipe still open after this
+/// is held by an unrelated process that duplicated its write end (2026-12-10:
+/// a StarCraft multi-instance launcher scanning every process's handles held
+/// euddraft's pipes, and `build_run` waited forever). The output read so far
+/// is kept; the read is abandoned.
+const DRAIN_GRACE: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Default)]
 pub struct ProcessCancellation(Arc<AtomicBool>);
@@ -106,14 +114,15 @@ pub fn run_process_tree(
         .stderr
         .take()
         .ok_or_else(|| crate::tr!("project.process_stderr_pipe"))?;
-    let stdout_drain = thread::spawn(move || drain(stdout));
-    let stderr_drain = thread::spawn(move || drain(stderr));
+    let stdout_drain = Drain::spawn(platform::pipe_file(stdout));
+    let stderr_drain = Drain::spawn(platform::pipe_file(stderr));
 
     if let Err(error) = guard.resume() {
         guard.terminate(1);
         let _ = child.wait();
-        let _ = stdout_drain.join();
-        let _ = stderr_drain.join();
+        let deadline = Instant::now() + DRAIN_GRACE;
+        let _ = stdout_drain.finish(deadline);
+        let _ = stderr_drain.finish(deadline);
         return Err(error);
     }
 
@@ -147,12 +156,17 @@ pub fn run_process_tree(
         guard.terminate(1);
     }
     drop(guard);
-    let stdout = stdout_drain
-        .join()
-        .map_err(|_| crate::tr!("project.process_stdout_thread"))??;
-    let stderr = stderr_drain
-        .join()
-        .map_err(|_| crate::tr!("project.process_stderr_thread"))??;
+    let deadline = Instant::now() + DRAIN_GRACE;
+    let (stdout, stdout_held) = stdout_drain.finish(deadline)?;
+    let (stderr, stderr_held) = stderr_drain.finish(deadline)?;
+    let mut stderr = stderr;
+    if stdout_held || stderr_held {
+        if !stderr.is_empty() && !stderr.ends_with(b"\n") {
+            stderr.push(b'\n');
+        }
+        stderr.extend_from_slice(crate::tr!("project.process_pipe_held_open").as_bytes());
+        stderr.push(b'\n');
+    }
     Ok(ProcessOutput {
         end,
         stdout,
@@ -160,17 +174,85 @@ pub fn run_process_tree(
     })
 }
 
-fn drain(mut pipe: impl Read) -> Result<Vec<u8>, String> {
-    let mut bytes = Vec::new();
-    pipe.read_to_end(&mut bytes)
-        .map_err(|error| crate::tr!("project.process_pipe_read", error = error))?;
-    Ok(bytes)
+/// One output pipe read on its own thread into a shared buffer, so the bytes
+/// read so far survive a read that never ends.
+struct Drain {
+    pipe: Arc<File>,
+    bytes: Arc<Mutex<Vec<u8>>>,
+    done: mpsc::Receiver<Result<(), String>>,
+    thread: thread::JoinHandle<()>,
+}
+
+impl Drain {
+    fn spawn(pipe: File) -> Self {
+        let pipe = Arc::new(pipe);
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        let (sender, done) = mpsc::channel();
+        let reader = Arc::clone(&pipe);
+        let sink = Arc::clone(&bytes);
+        let thread = thread::spawn(move || {
+            let mut chunk = vec![0_u8; 64 * 1024];
+            let result = loop {
+                match (&*reader).read(&mut chunk) {
+                    Ok(0) => break Ok(()),
+                    Ok(read) => sink
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .extend_from_slice(&chunk[..read]),
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    // Windows reports the write end closing as a broken pipe.
+                    Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => break Ok(()),
+                    Err(error) => {
+                        break Err(crate::tr!("project.process_pipe_read", error = error))
+                    }
+                }
+            };
+            let _ = sender.send(result);
+        });
+        Self {
+            pipe,
+            bytes,
+            done,
+            thread,
+        }
+    }
+
+    /// The output and whether the pipe was still open at `deadline`. An open
+    /// pipe has its pending read cancelled (Windows) and is abandoned; its
+    /// thread ends with the cancelled read, or on Unix when the holder closes.
+    fn finish(self, deadline: Instant) -> Result<(Vec<u8>, bool), String> {
+        let wait = deadline.saturating_duration_since(Instant::now());
+        let held = match self.done.recv_timeout(wait) {
+            Ok(result) => {
+                result?;
+                false
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                platform::cancel_pending_read(&self.pipe);
+                true
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(crate::tr!("project.process_pipe_thread"));
+            }
+        };
+        if !held {
+            let _ = self.thread.join();
+        }
+        let bytes = std::mem::take(
+            &mut *self
+                .bytes
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        );
+        Ok((bytes, held))
+    }
 }
 
 #[cfg(windows)]
 mod platform {
+    use std::fs::File;
     use std::mem::size_of;
-    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::io::{AsRawHandle, OwnedHandle};
     use std::os::windows::process::CommandExt;
     use std::process::{Child, Command, ExitStatus};
 
@@ -178,6 +260,7 @@ mod platform {
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
     };
+    use windows_sys::Win32::System::IO::CancelIoEx;
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
         SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -190,6 +273,17 @@ mod platform {
 
     pub(super) fn configure_suspended(command: &mut Command) {
         command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+    }
+
+    pub(super) fn pipe_file(pipe: impl Into<OwnedHandle>) -> File {
+        File::from(pipe.into())
+    }
+
+    /// Ends a read still waiting on `pipe`, whichever thread issued it.
+    pub(super) fn cancel_pending_read(pipe: &File) {
+        unsafe {
+            CancelIoEx(pipe.as_raw_handle() as HANDLE, std::ptr::null());
+        }
     }
 
     pub(super) struct ProcessTreeGuard {
@@ -304,6 +398,8 @@ mod platform {
 
 #[cfg(unix)]
 mod platform {
+    use std::fs::File;
+    use std::os::fd::OwnedFd;
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     use std::process::{Child, Command, ExitStatus};
 
@@ -313,6 +409,14 @@ mod platform {
     pub(super) fn configure_suspended(command: &mut Command) {
         command.process_group(0);
     }
+
+    pub(super) fn pipe_file(pipe: impl Into<OwnedFd>) -> File {
+        File::from(pipe.into())
+    }
+
+    /// A blocked `read(2)` cannot be interrupted from another thread; the
+    /// abandoned reader ends when the holder closes its end.
+    pub(super) fn cancel_pending_read(_pipe: &File) {}
 
     pub(super) struct ProcessTreeGuard {
         group: libc::pid_t,
@@ -449,6 +553,40 @@ mod tests {
         cancel_thread.join().unwrap();
         assert_eq!(output.end, ProcessEnd::Cancelled);
     }
+
+    #[test]
+    fn pipe_held_open_by_another_process_ends_the_drain_with_its_output() {
+        // The holder stands in for an unrelated process that duplicated the
+        // write end of the pipe: it wrote some output and keeps it open.
+        let mut holder = Command::new("powershell.exe");
+        holder
+            .args([
+                "-NoProfile",
+                "-Command",
+                "[Console]::Out.Write('early-output'); [Console]::Out.Flush(); Start-Sleep -Seconds 30",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = holder.spawn().unwrap();
+        let drain = Drain::spawn(platform::pipe_file(child.stdout.take().unwrap()));
+        let waiting = Instant::now();
+        while drain.bytes.lock().unwrap().is_empty() && waiting.elapsed() < Duration::from_secs(15) {
+            thread::sleep(Duration::from_millis(50));
+        }
+
+        let started = Instant::now();
+        let (bytes, held) = drain
+            .finish(Instant::now() + Duration::from_millis(300))
+            .unwrap();
+        let elapsed = started.elapsed();
+        let _ = child.kill();
+        let _ = child.wait();
+
+        assert!(held);
+        assert!(elapsed < Duration::from_secs(2), "finish waited {elapsed:?}");
+        assert_eq!(bytes, b"early-output");
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -524,5 +662,32 @@ mod unix_tests {
             run_process_tree(sh("sleep 30"), Duration::from_secs(10), Some(&cancellation)).unwrap();
         cancel_thread.join().unwrap();
         assert_eq!(output.end, ProcessEnd::Cancelled);
+    }
+
+    #[test]
+    fn pipe_held_open_by_another_process_ends_the_drain_with_its_output() {
+        let mut holder = sh("printf early-output; sleep 30");
+        holder
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = holder.spawn().unwrap();
+        let drain = Drain::spawn(platform::pipe_file(child.stdout.take().unwrap()));
+        let waiting = Instant::now();
+        while drain.bytes.lock().unwrap().is_empty() && waiting.elapsed() < Duration::from_secs(15) {
+            thread::sleep(Duration::from_millis(50));
+        }
+
+        let started = Instant::now();
+        let (bytes, held) = drain
+            .finish(Instant::now() + Duration::from_millis(300))
+            .unwrap();
+        let elapsed = started.elapsed();
+        let _ = child.kill();
+        let _ = child.wait();
+
+        assert!(held);
+        assert!(elapsed < Duration::from_secs(2), "finish waited {elapsed:?}");
+        assert_eq!(bytes, b"early-output");
     }
 }

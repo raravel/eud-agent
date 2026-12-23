@@ -9,7 +9,7 @@ Run:
 cargo run --release --manifest-path ci/Cargo.toml --bin build_rag_index -- --corpus ci/corpus --out rag-index.bin
 ```
 
-The nine fixed inputs under `--corpus` (default `ci/corpus`) are:
+The ten fixed inputs under `--corpus` (default `ci/corpus`) are:
 
 - `articles.jsonl`
 - `eud_book.jsonl`
@@ -20,6 +20,7 @@ The nine fixed inputs under `--corpus` (default `ci/corpus`) are:
 - `eud_editor_schema.jsonl`
 - `eudtools_wiki.jsonl`
 - `eudtools_reference.jsonl`
+- `scr_ums_reference.jsonl`
 
 Output:
 
@@ -27,9 +28,12 @@ Output:
 - `rag-index.bin.sha256`, containing the lowercase SHA-256 hex digest of the `.bin`
 
 The workflow generates `rag-index.manifest.json` from the actual binary digest. Release
-generation `5` (`rag-index-v5`) is independent of binary layout version `2`; bumping the
-release generation refreshes installed corpus assets without changing the index format.
-Local generation does not publish a release.
+generation `5` (`rag-index-v5`) is independent of binary layout version `2`. A corpus change
+needs no new generation and no app release: a push to `main` touching `ci/corpus/**`
+republishes `rag-index-v5`, and an installed app replaces its index at the next start when
+the manifest digest differs from the installed one (`src-tauri/src/setup.rs`). Bump the
+generation (and `REQUIRED_RAG_INDEX_VERSION`) only when the app can no longer read the old
+index. Local generation does not publish a release.
 
 Rows are split before embedding when the full document text exceeds `CHUNK_CHARS = 2000`.
 Chunking is on UTF-8 character boundaries, not byte offsets, with `CHUNK_OVERLAP = 200`
@@ -50,7 +54,8 @@ artifact without the separate compatibility gate.
 Existing primary/reference sources retain tier 3. General eudtools technical material uses
 tier 2; experimental wiki rows use tier 1 via their `source` label
 `eudtools_wiki_experimental.jsonl`. The latter is stored inside `eudtools_wiki.jsonl`,
-not read as a tenth input. Runtime ranking weights and chunk ID derivation are unchanged.
+not read as a separate input. `scr_ums_reference.jsonl` (eudtrg's SC:R UMS reference,
+collected with the author's permission) is tier 2 as well. Runtime ranking weights and chunk ID derivation are unchanged.
 
 `migrate_rag_index` converts historical ERAG v1 assets to layout v2 without embedding.
 It permits only the two new eudtools corpus files to be absent from a historical snapshot;

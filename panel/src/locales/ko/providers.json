@@ -79,6 +79,7 @@
     "modelDefault": "모델 기본값",
     "saveModel": "모델 저장",
     "selectModel": "모델 선택",
+    "noModels": "{{provider}}에서 사용할 수 있는 모델 목록이 비어 있습니다. 새로고침을 눌러 다시 불러오고, 계속 비어 있으면 로그아웃 후 다시 로그인하거나 계정에서 모델을 쓸 수 있는지 확인하세요.",
     "selectReasoning": "추론 강도 선택",
     "training": "데이터 학습",
     "trainingUsed": "사용됨",

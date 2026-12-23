@@ -31,6 +31,52 @@ function renderCard(
 }
 
 describe("ProviderCard", () => {
+  const readyCodex: ProviderStatus = {
+    provider: "codex",
+    availability: "ready",
+    selectedAsDefault: true,
+    canInstall: true,
+    experimental: false,
+  };
+
+  it("says a connected provider sent no models once its catalog loaded", () => {
+    const { rerender } = renderCard(readyCodex);
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+    rerender(
+      <ProviderCard
+        status={readyCodex}
+        selected
+        models={[]}
+        modelsLoaded
+        onSelectDefault={noop}
+        onInstall={noop}
+        onLogin={noop}
+        onLoginCancel={noop}
+        onApiKey={noop}
+        onBaseUrl={noop}
+        onLogout={noop}
+        onRefresh={noop}
+        onModelChange={noop}
+      />,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Codex에서 사용할 수 있는 모델 목록이 비어 있습니다",
+    );
+  });
+
+  it("shows a failed catalog load on a connected provider", () => {
+    renderCard(readyCodex, {
+      models: [],
+      modelsLoaded: true,
+      error: "provider_catalog_unavailable",
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      providerErrorCopy("provider_catalog_unavailable")!,
+    );
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
   it.each(["opencode-go", "opencode-zen"] as const)(
     "clears an %s key and never echoes it after submit",
     async (provider) => {
