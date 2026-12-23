@@ -7,6 +7,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import * as transport from "@/lib/transport";
 import { createPanelStore, type PanelState } from "@/state/store";
 import {
   InstructionBox,
@@ -130,6 +131,78 @@ const modelSettings = {
   selectedModel: "gpt-default",
   selectedReasoning: { level: "medium" },
 };
+
+describe("InstructionBox prompt predictions", () => {
+  function setupPrediction() {
+    const store = createPanelStore();
+    store.wsOpen();
+    store.applyStatus({ compiling: false, project: "MyMap" });
+    store.applyList({ files: [{ path: "main.eps", ftype: "CUIEps", settable: true }] });
+    store.log("you", "고쳐줘");
+    store.chatSent();
+    store.answerReceived("수정했어");
+    const onSend = vi.fn();
+    const view = () => (
+      <InstructionBox state={store.getState()} onSend={onSend}
+        predictionSessionId="session-a"
+        modelSettings={{ ...modelSettings, selectedModel: "gpt-fast" }} />
+    );
+    const { rerender } = render(view());
+    const input = screen.getByRole("combobox", { name: "지시 입력" });
+    return { store, input, onSend, refresh: () => rerender(view()) };
+  }
+
+  it("uses the selected low-capable model and only sends the editable draft on Enter", async () => {
+    const invoke = vi.spyOn(transport, "invoke").mockResolvedValue("테스트해줘");
+    const { input, onSend } = setupPrediction();
+    await screen.findByPlaceholderText(/테스트해줘.*Tab/);
+    expect(invoke).toHaveBeenCalledWith("prompt_prediction", expect.objectContaining({
+      id: "session-a", model: "gpt-fast", supportsLow: true,
+      messages: [["user", "고쳐줘"], ["assistant", "수정했어"]],
+    }));
+    expect(input).toHaveValue("");
+    fireEvent.keyDown(input, { key: "Tab", shiftKey: true });
+    fireEvent.keyDown(input, { key: "Tab", keyCode: 229 });
+    expect(input).toHaveValue("");
+    fireEvent.keyDown(input, { key: "Tab" });
+    expect(input).toHaveValue("테스트해줘");
+    expect(onSend).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onSend).toHaveBeenCalledWith(expect.objectContaining({ text: "테스트해줘" }));
+    invoke.mockRestore();
+  });
+
+  it.each(["Escape", "typing"])("dismisses a prediction on %s", async (action) => {
+    const invoke = vi.spyOn(transport, "invoke").mockResolvedValue("테스트해줘");
+    const { input } = setupPrediction();
+    await screen.findByPlaceholderText(/테스트해줘/);
+    if (action === "Escape") fireEvent.keyDown(input, { key: "Escape" });
+    else {
+      fireEvent.change(input, { target: { value: "직접 입력" } });
+      fireEvent.change(input, { target: { value: "" } });
+    }
+    fireEvent.keyDown(input, { key: "Tab" });
+    expect(input).toHaveValue("");
+    expect(invoke).toHaveBeenCalledTimes(1);
+    invoke.mockRestore();
+  });
+
+  it("cancels pending generation on a new turn and ignores late results", async () => {
+    let resolve!: (value: string) => void;
+    const pending = new Promise<string>((done) => { resolve = done; });
+    const invoke = vi.spyOn(transport, "invoke").mockResolvedValue(null).mockReturnValueOnce(pending);
+    const { store, refresh, input } = setupPrediction();
+    store.chatSent();
+    refresh();
+    expect(invoke).toHaveBeenCalledWith("cancel_prompt_prediction", {
+      requestId: expect.any(String),
+    });
+    resolve("이전 추천");
+    await pending;
+    expect(input.getAttribute("placeholder")).not.toContain("이전 추천");
+    invoke.mockRestore();
+  });
+});
 
 describe("InstructionBox — textarea sizing", () => {
   it("grows with multiline input until the capped height, then scrolls", () => {

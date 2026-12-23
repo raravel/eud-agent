@@ -56,6 +56,7 @@ export interface MentionComposerProps {
   scopeIdentity: string;
   disabled?: boolean;
   placeholder?: string;
+  prediction?: { text: string; dismiss: () => void };
   textareaRef: RefObject<HTMLTextAreaElement | null>;
   onPaste?: ClipboardEventHandler<HTMLTextAreaElement>;
 }
@@ -174,6 +175,7 @@ export function MentionComposer({
   projectIdentity,
   scopeIdentity,
   disabled = false,
+  prediction,
   placeholder,
   textareaRef,
   onPaste,
@@ -197,6 +199,7 @@ export function MentionComposer({
   const chipRefs = useRef(new Map<string, HTMLDivElement>());
   const identityRef = useRef({ projectIdentity, scopeIdentity });
   const searchable = search !== undefined || fileSearch !== undefined;
+  const ghost = !text && !disabled && !composing ? prediction?.text : undefined;
 
   useEffect(() => {
     const previous = identityRef.current;
@@ -385,7 +388,7 @@ export function MentionComposer({
         <PromptInputTextarea
           ref={textareaRef}
           role="combobox"
-          aria-autocomplete="list"
+          aria-autocomplete={ghost ? "both" : "list"}
           aria-expanded={listboxOpen}
           aria-controls={listboxOpen ? LISTBOX_ID : undefined}
           aria-activedescendant={
@@ -396,6 +399,7 @@ export function MentionComposer({
           aria-label={t("chat.mention.inputLabel")}
           value={text}
           onChange={(event) => {
+            prediction?.dismiss();
             onTextChange(event.target.value);
             updateFragment(event.target.value, event.target.selectionStart);
           }}
@@ -414,13 +418,27 @@ export function MentionComposer({
             }
           }}
           onKeyDown={(event) => {
-            if (!listboxOpen) return;
             // WebKit ends the composition before the keydown of the key that
             // committed it, so keyCode 229 still marks an IME keystroke.
             const imeKey =
               composingRef.current ||
               event.nativeEvent.isComposing ||
               event.nativeEvent.keyCode === 229;
+            if (!listboxOpen) {
+              if (imeKey || !prediction) return;
+              if (event.key === "Escape") {
+                prediction.dismiss();
+                if (ghost) event.preventDefault();
+              } else if (
+                ghost && event.key === "Tab" && !event.shiftKey &&
+                !event.ctrlKey && !event.metaKey && !event.altKey
+              ) {
+                event.preventDefault();
+                prediction.dismiss();
+                onTextChange(ghost);
+              }
+              return;
+            }
             if ((event.key === "Tab" && !event.shiftKey) || event.key === "Enter") {
               if (event.key === "Enter" && event.shiftKey) return;
               event.preventDefault();
@@ -453,6 +471,7 @@ export function MentionComposer({
             }
           }}
           onCompositionStart={() => {
+            prediction?.dismiss();
             composingRef.current = true;
             setComposing(true);
           }}
@@ -465,7 +484,7 @@ export function MentionComposer({
             );
           }}
           onPaste={onPaste}
-          placeholder={placeholder}
+          placeholder={ghost ? `${ghost}    ⇥ Tab` : placeholder}
           disabled={disabled}
         />
       </PromptInputBody>

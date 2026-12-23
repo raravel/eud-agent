@@ -286,6 +286,8 @@ export interface PanelState {
   rag: RagGateState;
   /** Capped event log (oldest dropped at {@link MAX_LOG_ENTRIES}). */
   log: LogEntry[];
+  /** Live completion only. Restoring history must never trigger a model call. */
+  predictionSource?: LogEntry;
   /** Messages sent to the running turn that it has not received yet. */
   pendingSteers: PendingSteer[];
   /** The last turn ended because the user cancelled it. */
@@ -524,6 +526,7 @@ export function createPanelStore(): PanelStore {
     // rag_warmup progress arrives — fail-open (no snapshot = no blocking).
     rag: "unknown" as RagGateState,
     log: [] as LogEntry[],
+    predictionSource: undefined as LogEntry | undefined,
     pendingSteers: [] as PendingSteer[],
     lastTurnCancelled: false,
     connected: false,
@@ -565,6 +568,7 @@ export function createPanelStore(): PanelStore {
       contextUsage: core.contextUsage,
       rag: core.rag,
       log: core.log,
+      predictionSource: core.predictionSource,
       pendingSteers: core.pendingSteers,
       lastTurnCancelled: core.lastTurnCancelled,
       connected: core.connected,
@@ -573,6 +577,9 @@ export function createPanelStore(): PanelStore {
   }
 
   function emit(): void {
+    if (core.phase !== "ready" || (core.predictionSource && !core.log.includes(core.predictionSource))) {
+      core.predictionSource = undefined;
+    }
     snapshot = computeSnapshot();
     for (const listener of listeners) listener(snapshot);
   }
@@ -968,6 +975,8 @@ export function createPanelStore(): PanelStore {
       if (!streamed && typeof text === "string" && text.trim().length > 0) {
         pushLog("agent", text);
       }
+      const last = core.log.at(-1);
+      core.predictionSource = last?.kind === "agent" && last.text.trim() ? last : undefined;
       core.turnInFlight = false;
       core.phase = "ready";
       core.ask = null;

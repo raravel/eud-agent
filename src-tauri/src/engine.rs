@@ -19,6 +19,7 @@ mod context;
 #[cfg(test)]
 mod context_tests;
 mod prompts;
+pub(crate) mod prediction;
 pub(crate) mod runtime_events;
 pub(crate) mod steer;
 mod team;
@@ -4255,6 +4256,7 @@ pub(crate) struct SessionEngineManager {
 }
 
 struct SessionEngineManagerInner {
+    predictions: SyncMutex<HashMap<String, tokio::sync::watch::Sender<u64>>>,
     /// The open projects; each owns its sessions' engines.
     registry: crate::project_registry::ProjectRegistry,
     sessions: crate::session::SessionStore,
@@ -4396,6 +4398,7 @@ impl SessionEngineManager {
         let binder = crate::session_binding::SessionBinder::new(sessions.clone(), dirs.clone());
         let manager = Self {
             inner: Arc::new(SessionEngineManagerInner {
+                predictions: SyncMutex::default(),
                 registry,
                 sessions,
                 attachments,

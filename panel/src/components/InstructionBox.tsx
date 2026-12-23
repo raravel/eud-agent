@@ -52,6 +52,7 @@ import { PromptInputButton } from "@/components/ai-elements/prompt-input";
 import { ProviderPromptControls } from "@/components/ProviderPromptControls";
 import { AgentTurnStatus } from "@/components/AgentTurnStatus";
 import { MentionComposer } from "@/components/MentionComposer";
+import { usePromptPrediction } from "@/components/usePromptPrediction";
 import { isBusyPhase } from "@/state/store";
 import type { PanelState } from "@/state/store";
 import type {
@@ -106,6 +107,7 @@ export interface SteerPayload {
 
 export interface InstructionBoxProps {
   state: PanelState;
+  predictionSessionId?: string;
   onSend(msg: ChatPayload): void;
   /** Send a message composed while a turn runs to that turn; absent means Send waits. */
   onSteer?(msg: SteerPayload): void;
@@ -153,6 +155,7 @@ export interface InstructionBoxProps {
 
 export function InstructionBox({
   state,
+  predictionSessionId,
   onSend,
   onSteer,
   onStageAttachment,
@@ -256,6 +259,13 @@ export function InstructionBox({
     state.phase === "plan_review" ||
     turnInFlight;
   const luckDefenseActive = pendingSkills.some((skill) => skill.id === LUCK_DEFENSE);
+  const prediction = usePromptPrediction(
+    predictionSessionId,
+    state,
+    modelSettings,
+    canSend && !staging && !modelSettingsBusy,
+    !!instruction || !!attachments.length || !!mentions.length || clarifyOn || !!pendingSkills.length,
+  );
   const placeholder = projectUnavailable
     ? t("chat.input.placeholderUnavailable")
     : ragLoading
@@ -554,6 +564,7 @@ export function InstructionBox({
           </ul>
         )}
         <MentionComposer
+          prediction={prediction}
           text={instruction}
           onTextChange={setInstruction}
           mentions={mentions}

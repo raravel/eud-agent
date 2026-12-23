@@ -79,6 +79,7 @@ pub struct ForegroundRequest {
 pub enum StructuredJobKind {
     TaskStateCompiler,
     ConversationCompaction,
+    PromptPrediction,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

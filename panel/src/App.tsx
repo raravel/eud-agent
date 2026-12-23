@@ -4856,6 +4856,7 @@ export default function App() {
             about an open report, and ordinary chat all enter here. */}
         <InstructionBox
           state={state}
+          predictionSessionId={selectedSlot?.persisted ? selectedSlot.id : undefined}
           onSend={handleSend}
           onMentionSearch={handleMentionSearch}
           onProjectFileSearch={projectFiles.search}

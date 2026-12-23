@@ -560,6 +560,8 @@ pub fn run() {
             engine::engine_session_load,
             engine::engine_session_create,
             engine::engine_session_update_log,
+            engine::prediction::prompt_prediction,
+            engine::prediction::cancel_prompt_prediction,
             engine::engine_session_open,
             engine::engine_session_rename,
             engine::engine_session_delete,
