@@ -472,9 +472,6 @@ describe("InstructionBox — chat payload (v2)", () => {
     );
     await toggleSkill(user, "운빨 디펜스 제작");
     expect(activeSkillTitles()).toEqual(["운빨 디펜스 제작", "맵 용량 최적화"]);
-    expect(
-      JSON.parse(localStorage.getItem("eud-agent:skills:multi-skill-test") ?? "[]"),
-    ).toEqual(["map-capacity", "luck-defense"]);
     await user.type(screen.getByRole("combobox", { name: "지시 입력" }), "용량 줄여줘");
     await user.click(screen.getByRole("button", { name: "실행" }));
 
@@ -505,11 +502,11 @@ describe("InstructionBox — chat payload (v2)", () => {
     await user.click(screen.getByRole("button", { name: "실행" }));
     expect(activeSkillTitles()).toEqual([]);
 
-    // The skill stays on for the conversation: the picker keeps it checked.
+    // The skill was for that message only: the picker no longer checks it.
     await user.click(screen.getByRole("button", { name: "스킬 선택" }));
     expect(
       await screen.findByRole("menuitemcheckbox", { name: /운빨 디펜스 제작/ }),
-    ).toHaveAttribute("aria-checked", "true");
+    ).toHaveAttribute("aria-checked", "false");
     await user.keyboard("{Escape}");
 
     view.rerender(
@@ -600,7 +597,6 @@ describe("InstructionBox — chat payload (v2)", () => {
         skills={SKILLS}
       />,
     );
-    // A persisted ON needs no chip; it is still sent.
     expect(activeSkillTitles()).toEqual([]);
   });
 
@@ -639,13 +635,9 @@ describe("InstructionBox — chat payload (v2)", () => {
     });
   });
 
-  it("drops a pending OFF directive when the project changes", async () => {
+  it("drops a pending skill when the project changes", async () => {
     const user = userEvent.setup();
     const onSend = vi.fn<(p: ChatPayload) => void>();
-    localStorage.setItem(
-      "eud-agent:skills:project-b-skill",
-      JSON.stringify(["luck-defense"]),
-    );
     const view = render(
       <InstructionBox
         state={readyState()}
@@ -655,7 +647,6 @@ describe("InstructionBox — chat payload (v2)", () => {
       />,
     );
     await toggleSkill(user, "운빨 디펜스 제작");
-    await user.click(screen.getByRole("button", { name: "운빨 디펜스 제작 스킬 끄기" }));
 
     view.rerender(
       <InstructionBox
@@ -673,7 +664,6 @@ describe("InstructionBox — chat payload (v2)", () => {
       attachments: [],
       mentions: [],
       executionMode: "interactive",
-      skillSelections: { "luck-defense": true },
     });
   });
 
@@ -712,66 +702,49 @@ describe("InstructionBox — chat payload (v2)", () => {
     });
   });
 
-  it("migrates the legacy luck-defense flag and sends persisted ON after a reload and a fresh session", async () => {
+  it("sends a skill only with the message it was picked for, never with a later one or a new session", async () => {
     const user = userEvent.setup();
     const onSend = vi.fn<(p: ChatPayload) => void>();
-    localStorage.setItem("eud-agent:skill:luck-defense:persisted-selection-test", "true");
-    const first = render(
-      <InstructionBox
-        state={readyState()}
-        onSend={onSend}
-        projectIdentity="persisted-selection-test"
-        scopeIdentity="session-a"
-        skills={SKILLS}
-      />,
-    );
-
-    expect(activeSkillTitles()).toEqual([]);
-    expect(
-      localStorage.getItem("eud-agent:skill:luck-defense:persisted-selection-test"),
-    ).toBeNull();
-    expect(localStorage.getItem("eud-agent:skills:persisted-selection-test")).toBe(
+    // Selections an older version kept per project are ignored.
+    localStorage.setItem(
+      "eud-agent:skills:one-message-skill",
       JSON.stringify(["luck-defense"]),
     );
-    await user.type(screen.getByRole("combobox", { name: "지시 입력" }), "새로고침 요청");
-    await user.click(screen.getByRole("button", { name: "실행" }));
-    first.unmount();
-    render(
+    localStorage.setItem("eud-agent:skill:luck-defense:one-message-skill", "true");
+    const box = (scope: string) => (
       <InstructionBox
         state={readyState()}
         onSend={onSend}
-        projectIdentity="persisted-selection-test"
-        scopeIdentity="session-b"
+        projectIdentity="one-message-skill"
+        scopeIdentity={scope}
         skills={SKILLS}
-      />,
+      />
     );
-    expect(activeSkillTitles()).toEqual([]);
-    await user.type(screen.getByRole("combobox", { name: "지시 입력" }), "새 세션 요청");
-    await user.click(screen.getByRole("button", { name: "실행" }));
+    const send = async (text: string) => {
+      await user.type(screen.getByRole("combobox", { name: "지시 입력" }), text);
+      await user.click(screen.getByRole("button", { name: "실행" }));
+    };
+    const first = render(box("session-a"));
+    await toggleSkill(user, "맵 용량 최적화");
+    await send("용량 줄여줘");
+    await send("왜 그렇게 했어?");
+    first.rerender(box("session-b"));
+    await send("새 세션 요청");
+    first.unmount();
+    render(box("session-c"));
+    await send("다시 연 뒤 요청");
 
-    expect(onSend).toHaveBeenNthCalledWith(1, {
-      text: "새로고침 요청",
-      attachments: [],
-      mentions: [],
-      executionMode: "interactive",
-      skillSelections: { "luck-defense": true },
-    });
-    expect(onSend).toHaveBeenNthCalledWith(2, {
-      text: "새 세션 요청",
-      attachments: [],
-      mentions: [],
-      executionMode: "interactive",
-      skillSelections: { "luck-defense": true },
-    });
+    expect(onSend.mock.calls.map(([payload]) => payload.skillSelections)).toEqual([
+      { "map-capacity": true },
+      undefined,
+      undefined,
+      undefined,
+    ]);
   });
 
-  it("keeps a captured OFF directive when the restored skill is visibly ON", async () => {
+  it("keeps a captured OFF directive of a restored message", async () => {
     const user = userEvent.setup();
     const onSend = vi.fn<(p: ChatPayload) => void>();
-    localStorage.setItem(
-      "eud-agent:skills:retry-on-test",
-      JSON.stringify(["luck-defense", "map-capacity"]),
-    );
     render(
       <InstructionBox
         state={readyState()}
@@ -798,7 +771,7 @@ describe("InstructionBox — chat payload (v2)", () => {
       mentions: [],
       executionMode: "interactive",
       clientTurnId: "99999999-9999-4999-8999-999999999999",
-      skillSelections: { "luck-defense": false, "map-capacity": true },
+      skillSelections: { "luck-defense": false },
     });
   });
 

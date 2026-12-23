@@ -153,6 +153,9 @@ pub struct ContextAssemblyInput<'a> {
     pub replay_transcript: Option<&'a str>,
     pub resolved_mentions: Option<&'a str>,
     pub active_skill: Option<&'a str>,
+    /// The user turned a skill on for this request: its guidance is sent even
+    /// when the conversation already received the same text.
+    pub skill_selected: bool,
     pub task_guidance: Option<&'a str>,
     pub user_text: &'a str,
     pub provider: crate::provider::ProviderId,
@@ -255,7 +258,7 @@ pub fn assemble_context(
     if let Some(mentions) = normalized(input.resolved_mentions) {
         parts.push(mentions.to_string());
     }
-    if full || state.delivered.active_skill_sha256 != active_skill_hash {
+    if full || input.skill_selected || state.delivered.active_skill_sha256 != active_skill_hash {
         if let Some(skill) = normalized(input.active_skill) {
             parts.push(format!("[active skill]\n{skill}"));
         }
@@ -341,6 +344,7 @@ mod tests {
             replay_transcript: None,
             resolved_mentions: None,
             active_skill: None,
+            skill_selected: false,
             task_guidance: None,
             user_text: "do work",
             provider: crate::provider::ProviderId::Codex,
@@ -379,6 +383,13 @@ mod tests {
         let repeated = assemble_context(&state, request).unwrap();
         assert!(!repeated.text.contains("[active skill]"));
         state.delivered = repeated.cursor;
+
+        let mut request = input(Some("thread-1"), None, None, 0, None);
+        request.active_skill = Some("Follow the selected workflow.");
+        request.skill_selected = true;
+        let selected_again = assemble_context(&state, request).unwrap();
+        assert!(selected_again.text.contains("[active skill]"));
+        state.delivered = selected_again.cursor;
 
         let deactivated =
             assemble_context(&state, input(Some("thread-1"), None, None, 0, None)).unwrap();

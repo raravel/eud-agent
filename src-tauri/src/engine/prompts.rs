@@ -4,6 +4,7 @@ pub(super) const MAP_LOCATION_GUIDE: &str = include_str!("../data/prompts/map_lo
 const EPS_IDIOMS: &str = include_str!("../data/prompts/eps_idioms.md");
 const DIRECT_PYTHON_GUIDE: &str = include_str!("../data/prompts/python.md");
 const AUDIO_SOUND_GUIDE: &str = include_str!("../data/prompts/audio.md");
+const TEXT_OUTPUT_GUIDE: &str = include_str!("../data/prompts/text_output.md");
 const BROWSER_GUIDE: &str = include_str!("../data/prompts/browser.md");
 const MAP_TEST_GUIDE: &str = include_str!("../data/prompts/map_test.md");
 const BROWSER_READ_ONLY_NOTE: &str = "[browser: read only]\nThis session may only open, navigate, read, wait for and close tabs. It cannot click, type, press keys, download, save or ask the user: where a page needs any of that (a sign-in, a form, a download, a check), stop and report the URL and what it needs in your final summary.";
@@ -204,18 +205,18 @@ fn luck_defense_section(start: &str, end: &str) -> Option<&'static str> {
 }
 
 /// Joins every active skill's guidance in registry order. Luck-defense keeps its
-/// mode-routed slice; every other skill is active only by explicit ON and
-/// contributes its whole body.
+/// mode-routed slice; every other skill is active only for the message it was
+/// turned on for and contributes its whole body.
 pub(crate) fn selected_active_skills(
     luck_defense_guidance: Option<&str>,
-    explicit_selection: impl Fn(&str) -> Option<bool>,
+    selected: impl Fn(&str) -> bool,
 ) -> Option<String> {
     let blocks = crate::skills::registry()
         .iter()
         .filter_map(|skill| {
             let guidance = if skill.id == crate::skills::LUCK_DEFENSE {
                 luck_defense_guidance?
-            } else if explicit_selection(skill.id) == Some(true) {
+            } else if selected(skill.id) {
                 skill.body.as_str()
             } else {
                 return None;
@@ -268,8 +269,46 @@ fn first_principles_section() -> String {
 pub(super) fn selected_task_guidance(context: &[&str]) -> Option<String> {
     let mut python = false;
     let mut audio = false;
-    for text in context {
+    let mut text_output = false;
+    for (index, text) in context.iter().enumerate() {
         let text = text.to_lowercase();
+        // Code names select the guide from any context (sources named in a mention, the
+        // task state, a replayed transcript); everyday words only from the request itself,
+        // because project memory mentions text all the time.
+        text_output |= [
+            "printat",
+            "printfat",
+            "eprint",
+            "raise_ccmu",
+            "displaytext",
+            "stringbuffer",
+            "0x640b60",
+            "에러줄",
+            "에러 줄",
+            "오류줄",
+            "오류 줄",
+            "12번 줄",
+        ]
+        .iter()
+        .any(|signal| text.contains(signal));
+        if index == 0 {
+            text_output |= [
+                "텍스트",
+                "글자",
+                "문구",
+                "출력",
+                "메시지",
+                "안내",
+                "알림",
+                "표시",
+                "방갈",
+            ]
+            .iter()
+            .any(|signal| text.contains(signal));
+            text_output |= text
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .any(|word| matches!(word, "text" | "message" | "hud" | "print" | "notice"));
+        }
         let words: Vec<_> = text
             .split(|c: char| !c.is_alphanumeric() && c != '_')
             .collect();
@@ -310,6 +349,9 @@ pub(super) fn selected_task_guidance(context: &[&str]) -> Option<String> {
     }
     if audio {
         parts.push(AUDIO_SOUND_GUIDE.trim());
+    }
+    if text_output {
+        parts.push(TEXT_OUTPUT_GUIDE.trim());
     }
     (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
@@ -355,6 +397,24 @@ mod tests {
             };
             assert!(selected.lines().any(|line| line == expected), "{context}");
         }
+    }
+
+    #[test]
+    fn text_output_guide_follows_the_request_and_code_names_in_context() {
+        for request in [
+            "2P 화면에도 안내 문구를 띄워줘",
+            "show the HUD text",
+            "에러줄에 위치를 써줘",
+        ] {
+            let selected = selected_task_guidance(&[request]).unwrap();
+            assert_eq!(selected.matches("[text output]").count(), 1, "{request}");
+        }
+        let selected =
+            selected_task_guidance(&["계속", "[transcript]\nsrc/ui.eps: eprintf(\"x\")"]).unwrap();
+        assert!(selected.lines().any(|line| line == "[text output]"));
+        // Everyday words in project memory alone do not select it.
+        assert!(selected_task_guidance(&["계속", "메모: 안내 문구는 짧게"]).is_none());
+        assert!(selected_task_guidance(&["유닛 체력을 두 배로"]).is_none());
     }
 
     #[test]
@@ -576,16 +636,13 @@ mod tests {
     #[test]
     fn active_skills_join_in_registry_order_with_headers() {
         let capacity = crate::skills::find("map-capacity").unwrap();
-        assert_eq!(selected_active_skills(None, |_| None), None);
+        assert_eq!(selected_active_skills(None, |_| false), None);
         assert_eq!(
-            selected_active_skills(Some("ROUTER"), |_| None).unwrap(),
+            selected_active_skills(Some("ROUTER"), |_| false).unwrap(),
             "[skill: luck-defense]\nROUTER"
         );
 
-        let both = selected_active_skills(Some("ROUTER"), |skill| {
-            (skill == "map-capacity").then_some(true)
-        })
-        .unwrap();
+        let both = selected_active_skills(Some("ROUTER"), |skill| skill == "map-capacity").unwrap();
         assert_eq!(
             both,
             format!(
@@ -595,17 +652,13 @@ mod tests {
         );
         assert!(!both.contains("name: map-capacity"));
 
-        let only_capacity =
-            selected_active_skills(None, |skill| (skill == "map-capacity").then_some(true))
-                .unwrap();
+        let only_capacity = selected_active_skills(None, |skill| skill == "map-capacity").unwrap();
         assert!(only_capacity.starts_with("[skill: map-capacity]\n# 맵 용량 최적화"));
     }
 
     #[test]
     fn map_capacity_requires_explicit_on() {
-        for selection in [None, Some(false)] {
-            assert_eq!(selected_active_skills(None, |_| selection), None);
-        }
+        assert_eq!(selected_active_skills(None, |_| false), None);
         assert!(selected_luck_defense_skill("맵 용량 최적화 스킬 켜줘").is_none());
     }
 }

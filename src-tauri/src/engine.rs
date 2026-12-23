@@ -282,6 +282,9 @@ pub(crate) struct AgentEngine<R: RuntimeExecutor, S: EventSink> {
     last_turn_cancelled: bool,
     /// The next Map request is a "사진 배치" request (set by `map_chat`).
     map_image_placement: bool,
+    /// Skills turned on for the current request. Each chat request replaces
+    /// them; plan feedback and approval continue the same request.
+    turn_skills: std::collections::BTreeSet<String>,
     hydrated: bool,
     plan_revision: u32,
     current_plan_markdown: Option<String>,
@@ -386,6 +389,7 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
             thread_active: false,
             last_turn_cancelled: false,
             map_image_placement: false,
+            turn_skills: Default::default(),
             hydrated: false,
             plan_revision: 0,
             current_plan_markdown: None,
@@ -1389,14 +1393,20 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
         self.runtime.steer_inbox().bind_request(&request_id);
         self.runtime.set_client_turn_id(&req.client_turn_id);
         if self.session_kind == crate::session::SessionKind::Eps && self.worker_origin.is_none() {
-            if !req.skill_selections.is_empty() {
+            self.turn_skills = req
+                .skill_selections
+                .iter()
+                .filter(|(_, enabled)| **enabled)
+                .map(|(skill, _)| skill.clone())
+                .collect();
+            // Only luck-defense has a workflow that spans messages.
+            if let Some(enabled) = req.skill_selections.get(crate::skills::LUCK_DEFENSE) {
                 self.session_store
-                    .set_task_skill_selections(
+                    .set_task_skill_selection(
                         &self.session_id,
                         &req.client_turn_id,
-                        req.skill_selections
-                            .iter()
-                            .map(|(skill, enabled)| (skill.as_str(), *enabled)),
+                        crate::skills::LUCK_DEFENSE,
+                        *enabled,
                     )
                     .map_err(|error| AgentEngineError::new(error.to_string()))?;
             }
@@ -7789,6 +7799,7 @@ mod tests {
                 replay_transcript: None,
                 resolved_mentions: None,
                 active_skill: None,
+                skill_selected: false,
                 task_guidance: None,
                 user_text,
                 provider: crate::provider::ProviderId::Codex,
