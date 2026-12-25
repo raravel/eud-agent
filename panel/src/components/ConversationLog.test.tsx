@@ -21,6 +21,33 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { createPanelStore } from "@/state/store";
 import { ConversationLog } from "@/components/ConversationLog";
 
+describe("ConversationLog — message navigation", () => {
+  it("previews questions and answers, and only searches conversation text", () => {
+    const store = createPanelStore();
+    store.log("you", "첫 질문");
+    store.log("progress", "진행 기록");
+    store.log("agent", "Marine 체력");
+    store.log("you", "둘째 질문");
+    render(<ConversationLog log={store.getState().log} phase="ready" />);
+    const rail = within(screen.getByRole("navigation", { name: "대화 탐색" }));
+    const first = rail.getByRole("button", { name: "1번째 질문으로 이동" });
+    fireEvent.mouseEnter(first);
+    expect(rail.getByText("첫 질문")).toBeInTheDocument();
+    expect(rail.getByText("Marine 체력")).toBeInTheDocument();
+    fireEvent.click(rail.getByRole("button", { name: "대화 검색" }));
+    const input = rail.getByRole("searchbox");
+    fireEvent.change(input, { target: { value: "marine" } });
+    expect(rail.getByText("첫 질문")).toBeInTheDocument();
+    expect(rail.queryByText("둘째 질문")).toBeNull();
+    fireEvent.change(input, { target: { value: "진행 기록" } });
+    expect(rail.getByText("검색 결과가 없습니다")).toBeInTheDocument();
+    fireEvent.change(input, { target: { value: "둘째" } });
+    expect(rail.getByText("둘째 질문")).toBeInTheDocument();
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(rail.queryByRole("searchbox")).toBeNull();
+  });
+});
+
 describe("ConversationLog — entries", () => {
   it("renders an instruction (you) entry's text", () => {
     const store = createPanelStore();

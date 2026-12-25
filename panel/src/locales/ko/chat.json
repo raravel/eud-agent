@@ -91,6 +91,15 @@
     "submitting": "전달 중",
     "submit": "답변 전달"
   },
+  "navigation": {
+    "label": "대화 탐색",
+    "search": "대화 검색",
+    "placeholder": "질문과 답변 검색",
+    "jump": "{{number}}번째 질문으로 이동",
+    "attachment": "첨부 메시지",
+    "empty": "검색 결과가 없습니다",
+    "close": "닫기"
+  },
   "log": {
     "suggestion1": "게임 시작 시 모든 플레이어에게 미네랄 1000 지급",
     "suggestion2": "마린의 HP를 2배로 올려줘",

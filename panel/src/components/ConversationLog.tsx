@@ -54,6 +54,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { AgentStream, ToolList } from "@/components/AgentStream";
 import { AgentAnswer } from "@/components/AgentAnswer";
+import { ConversationNavigator } from "@/components/ConversationNavigator";
 import { CHAT_MARKDOWN_COMPONENTS } from "@/components/WorkspacePathCode";
 import { isBusyPhase } from "@/state/store";
 import type {
@@ -199,37 +200,39 @@ export function ConversationLog({
   }, [empty, hasLiveTurn, log, pendingSteers, ragLoading, tail]);
 
   return (
-    <Conversation className="flex-1" initial="instant" resize="instant">
-      <ConversationContent className="block p-4">
-        <VirtualizedConversationRows
-          rows={rows}
-          context={{
-            phase,
-            turn,
-            activeProgressId,
-            onSuggestion,
-            suggestionsEnabled,
-            onEditMessage,
-            editDisabled,
-            emptyTitle: emptyTitle ?? t("chat.log.emptyTitle"),
-            emptyDescription: emptyDescription ?? t("chat.log.emptyDescription"),
-            renderUserMeta,
-          }}
-        />
-      </ConversationContent>
+    <Conversation className="@container flex-1" initial="instant" resize="instant">
+      <VirtualizedConversationRows
+        log={log}
+        rows={rows}
+        context={{
+          phase,
+          turn,
+          activeProgressId,
+          onSuggestion,
+          suggestionsEnabled,
+          onEditMessage,
+          editDisabled,
+          emptyTitle: emptyTitle ?? t("chat.log.emptyTitle"),
+          emptyDescription: emptyDescription ?? t("chat.log.emptyDescription"),
+          renderUserMeta,
+        }}
+      />
       <ConversationScrollButton />
     </Conversation>
   );
 }
 
 function VirtualizedConversationRows({
+  log,
   rows,
   context,
 }: {
+  log: LogEntry[];
   rows: ConversationRow[];
   context: RowRenderContext;
 }) {
-  const { scrollRef } = useStickToBottomContext();
+  const { scrollRef, stopScroll, isAtBottom } = useStickToBottomContext();
+  const navigable = log.some((entry) => entry.kind === "you");
   const virtualizer = useVirtualizer<HTMLElement, HTMLDivElement>({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
@@ -252,28 +255,46 @@ function VirtualizedConversationRows({
   });
 
   return (
-    <div
-      data-testid="virtualized-conversation"
-      className="relative w-full"
-      style={{ height: virtualizer.getTotalSize() }}
-    >
-      {virtualizer.getVirtualItems().map((item) => {
-        const row = rows[item.index];
-        if (row === undefined) return null;
-        return (
-          <div
-            key={item.key}
-            ref={virtualizer.measureElement}
-            data-index={item.index}
-            data-virtual-row
-            className="absolute left-0 top-0 w-full pb-2"
-            style={{ transform: `translateY(${item.start}px)` }}
-          >
-            {renderRow(row, context)}
-          </div>
-        );
-      })}
-    </div>
+    <>
+      <ConversationContent className={cn(
+        "mx-auto block w-full p-4",
+        navigable && "w-[calc(100%-3rem)]",
+      )}>
+        <div
+          data-testid="virtualized-conversation"
+          className="relative w-full"
+          style={{ height: virtualizer.getTotalSize() }}
+        >
+          {virtualizer.getVirtualItems().map((item) => {
+            const row = rows[item.index];
+            if (row === undefined) return null;
+            return (
+              <div
+                key={item.key}
+                ref={virtualizer.measureElement}
+                data-index={item.index}
+                data-virtual-row
+                className="absolute left-0 top-0 w-full pb-2"
+                style={{ transform: `translateY(${item.start}px)` }}
+              >
+                {renderRow(row, context)}
+              </div>
+            );
+          })}
+        </div>
+      </ConversationContent>
+      {navigable && (
+        <ConversationNavigator
+          log={log}
+          liveAnswer={context.turn?.answer}
+          currentRow={isAtBottom ? rows.length - 1 : virtualizer.range?.startIndex ?? 0}
+          onJump={(index) => {
+            stopScroll();
+            virtualizer.scrollToIndex(index, { align: "start" });
+          }}
+        />
+      )}
+    </>
   );
 }
 

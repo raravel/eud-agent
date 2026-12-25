@@ -91,6 +91,15 @@
     "submitting": "Sending",
     "submit": "Send answer"
   },
+  "navigation": {
+    "label": "Conversation navigation",
+    "search": "Search conversation",
+    "placeholder": "Search questions and answers",
+    "jump": "Jump to question {{number}}",
+    "attachment": "Attachment",
+    "empty": "No results found",
+    "close": "Close"
+  },
   "log": {
     "suggestion1": "Give every player 1000 minerals when the game starts",
     "suggestion2": "Double the Marine's HP",
