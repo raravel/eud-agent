@@ -962,7 +962,7 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
                             crate::autonomous::AutonomousRunStatus::Completed
                         };
                         self.finish_autonomous_run(status, None).await?;
-                        self.build_check.warning = issue.map(|issue| issue.warning());
+                        self.set_build_notice(issue.as_ref());
                     } else if self.session_kind == crate::session::SessionKind::Eps
                         && self.worker_origin.is_none()
                         && turn.workspace_access == WorkspaceAccess::Write
@@ -972,11 +972,12 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
                         if let Some(markdown) = self.runtime.take_pending_plan(&request_id) {
                             return Ok(AgentTurnResult::Plan { markdown });
                         }
-                        if let Some(issue) = self.completion_issue(&request_id) {
+                        let issue = self.completion_issue(&request_id);
+                        if let Some(issue) = &issue {
                             let can_retry = !self.runtime.ask_expired_for_request(&request_id)
                                 && !team::has_active_task(&self.session_store, &self.session_id);
                             if let Some(retry) = can_retry
-                                .then(|| self.verification_retry(&turn, &issue))
+                                .then(|| self.verification_retry(&turn, issue))
                                 .flatten()
                             {
                                 self.try_update_active_session().await?;
@@ -987,12 +988,17 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
                                 self.absorb_steers(&mut turn);
                                 continue;
                             }
-                            self.build_check.warning = Some(issue.warning());
                         }
+                        self.set_build_notice(issue.as_ref());
                     }
                     if let Some(warning) = &self.build_check.warning {
                         return Ok(AgentTurnResult::Answer {
                             text: format!("{warning}\n\n{text}"),
+                        });
+                    }
+                    if let Some(summary) = &self.build_check.summary {
+                        return Ok(AgentTurnResult::Answer {
+                            text: format!("{text}\n\n{summary}"),
                         });
                     }
                     return Ok(AgentTurnResult::Answer { text });
@@ -3229,6 +3235,7 @@ Continue the requested change now, run the mandatory build, and stop only after 
                 self.sink.emit(EngineEvent::Answer(ipc::AnswerEvent {
                     text,
                     build_warning: self.build_check.warning.take(),
+                    build_summary: self.build_check.summary.take(),
                 }))?;
                 self.phase = Phase::Idle;
             }
@@ -3720,6 +3727,7 @@ mod map_run_tests {
                     ipc::AnswerEvent {
                         text: "done".to_string(),
                         build_warning: None,
+                        build_summary: None,
                     },
                 ),
             )
@@ -7794,6 +7802,7 @@ mod tests {
             payload: ipc::AnswerEvent {
                 text: "done".to_string(),
                 build_warning: None,
+                build_summary: None,
             },
         })
         .expect("session event should serialize");
@@ -9617,7 +9626,7 @@ mod tests {
             matches!(
                 events.as_slice(),
                 [
-                    EngineEvent::Answer(crate::ipc::AnswerEvent { text, build_warning: None }),
+                    EngineEvent::Answer(crate::ipc::AnswerEvent { text, build_warning: None, build_summary: None }),
                     EngineEvent::Plan(crate::ipc::PlanEvent { markdown, revision: 1 }),
                 ] if text == "No edits are needed."
                     && markdown == "- Search docs\n- Apply the change\n- Build"
@@ -11867,6 +11876,14 @@ mod tests {
     }
 
     fn record_fixture_build(runtime: &SessionToolRuntime, success: bool) {
+        record_fixture_deployment(runtime, success, None);
+    }
+
+    fn record_fixture_deployment(
+        runtime: &SessionToolRuntime,
+        success: bool,
+        deployment: Option<crate::native_build::MapDeployment>,
+    ) {
         let request_id = runtime.current_request_id().unwrap();
         runtime
             .restore_autonomous_progress(
@@ -11875,6 +11892,7 @@ mod tests {
                     latest_build: Some(crate::autonomous::AutonomousBuildStatus {
                         input_revision: runtime.current_project_revision().unwrap(),
                         diagnostics_fingerprint: "fixture".into(),
+                        deployment,
                         error_count: usize::from(!success),
                         success,
                         consecutive_no_progress: 0,
@@ -11883,6 +11901,86 @@ mod tests {
                 },
             )
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn deployment_status_is_independent_of_map_checks_and_never_retries_copy() {
+        use crate::native_build::MapDeployment;
+        for (deployment, expected) in [
+            (MapDeployment::Failed, crate::tr!("engine.copy.failed")),
+            (MapDeployment::Copied, crate::tr!("engine.copy.copied")),
+            (
+                MapDeployment::PathUnavailable,
+                crate::tr!("engine.copy.path_unavailable"),
+            ),
+        ] {
+            let (mut engine, driver, _cancel) = generation_engine(
+                test_session,
+                vec![AgentTurnResult::Answer {
+                    text: "done".into(),
+                }],
+            );
+            let runtime = engine.runtime.clone();
+            driver.before_next_foreground(move || {
+                record_fixture_deployment(&runtime, true, Some(deployment));
+                runtime.record_map_check(
+                    &runtime.current_request_id().unwrap(),
+                    Some(&serde_json::json!({"status":"ok"})),
+                );
+            });
+            engine.chat(plain_request("build")).await.unwrap();
+            assert_eq!(driver.prompts().len(), 1);
+            assert!(engine.last_answer.contains(expected.to_string().as_str()));
+            assert!(engine
+                .last_answer
+                .contains(crate::tr!("engine.build.passed").to_string().as_str()));
+            assert!(engine
+                .last_answer
+                .contains(crate::tr!("engine.map_check.passed").to_string().as_str()));
+            assert!(engine
+                .sink
+                .events()
+                .iter()
+                .any(|e| matches!(e, EngineEvent::Answer(a)
+                if a.build_warning.is_some() == (deployment == MapDeployment::Failed))));
+        }
+    }
+
+    #[tokio::test]
+    async fn deployment_does_not_imply_emulator_success_or_survive_a_failed_build() {
+        use crate::native_build::MapDeployment;
+        for failed in [false, true] {
+            let (mut engine, driver, _cancel) = generation_engine(
+                test_session,
+                vec![AgentTurnResult::Answer {
+                    text: "done".into(),
+                }],
+            );
+            let runtime = engine.runtime.clone();
+            driver.before_next_foreground(move || {
+                record_fixture_deployment(&runtime, true, Some(MapDeployment::Copied));
+                if failed {
+                    record_fixture_deployment(&runtime, false, Some(MapDeployment::NotAttempted));
+                }
+            });
+            engine.chat(plain_request("build")).await.unwrap();
+            assert_eq!(driver.prompts().len(), 1);
+            assert!(!engine
+                .last_answer
+                .contains(crate::tr!("engine.map_check.passed").to_string().as_str()));
+            assert_eq!(
+                engine
+                    .last_answer
+                    .contains(crate::tr!("engine.copy.copied").to_string().as_str()),
+                !failed
+            );
+            let expected = if failed {
+                crate::tr!("engine.build.failed")
+            } else {
+                crate::tr!("engine.map_check.no_result")
+            };
+            assert!(engine.last_answer.contains(expected.to_string().as_str()));
+        }
     }
 
     #[tokio::test]
@@ -12384,6 +12482,7 @@ mod tests {
                     latest_build: Some(crate::autonomous::AutonomousBuildStatus {
                         input_revision: revision,
                         diagnostics_fingerprint: "success".to_string(),
+                        deployment: None,
                         error_count: 0,
                         success: true,
                         consecutive_no_progress: 0,
@@ -12988,6 +13087,7 @@ mod tests {
                     latest_build: Some(crate::autonomous::AutonomousBuildStatus {
                         input_revision: revision,
                         diagnostics_fingerprint: "success".to_string(),
+                        deployment: None,
                         error_count: 0,
                         success: true,
                         consecutive_no_progress: 0,

@@ -25,6 +25,15 @@
     "fixErrors": "Fix the errors euddraft reported, then build again.",
     "outputMap": "Output map",
     "deployedMap": "StarCraft copy",
+    "emulator": "Emulator check",
+    "notRun": "Not run",
+    "copy": {
+      "copied": "Copied",
+      "failed": "Copy failed — an older map may still be present. Close the map in game, check folder permissions and rebuild.",
+      "pathUnavailable": "Skipped — check the StarCraft installation path in settings.",
+      "notAttempted": "Not copied",
+      "unknown": "Copy status unavailable."
+    },
     "exitCode": "euddraft exit code",
     "fullLog": "Full log",
     "errorCount_one": "{{count}} error",

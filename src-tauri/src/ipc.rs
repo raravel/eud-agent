@@ -508,6 +508,8 @@ pub struct AnswerEvent {
         skip_serializing_if = "Option::is_none"
     )]
     pub build_warning: Option<String>,
+    #[serde(default, rename = "buildSummary", skip_serializing_if = "Option::is_none")]
+    pub build_summary: Option<String>,
 }
 
 /// `plan` event payload.
@@ -1886,6 +1888,7 @@ mod tests {
         let answer = ipc::AnswerEvent {
             text: "No edits are needed.".to_string(),
             build_warning: None,
+            build_summary: None,
         };
         assert_json(
             &answer,

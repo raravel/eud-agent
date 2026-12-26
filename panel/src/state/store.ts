@@ -332,7 +332,7 @@ export interface PanelStore {
   /** Replace this session's latest typed Codex context snapshot. */
   contextUsageReceived(usage: ContextUsage): void;
   /** `answer` — answer-only turn; back to ready. */
-  answerReceived(text: string, buildWarning?: string): void;
+  answerReceived(text: string, buildWarning?: string, buildSummary?: string): void;
   /** `plan` — enter/refresh plan_review (revision replaces the active card). */
   planReceived(markdown: string, revision: number): void;
   /** Show a structured ASK card without ending the current turn. */
@@ -960,7 +960,7 @@ export function createPanelStore(): PanelStore {
       emit();
     },
 
-    answerReceived(text, buildWarning) {
+    answerReceived(text, buildWarning, buildSummary) {
       // answer-only turn (no edits): thinking --> ready. The store archives the
       // turn itself, walking the blocks IN ORDER (tools/prose interleaved as
       // streamed). When prose streamed via deltas, the blocks ARE the answer
@@ -978,6 +978,7 @@ export function createPanelStore(): PanelStore {
       if (streamed && buildWarning) pushLog("warn", buildWarning);
       const last = core.log.at(-1);
       core.predictionSource = last?.kind === "agent" && last.text.trim() ? last : undefined;
+      if (streamed && buildSummary) pushLog("info", buildSummary);
       core.turnInFlight = false;
       core.phase = "ready";
       core.ask = null;

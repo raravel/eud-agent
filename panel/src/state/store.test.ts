@@ -1026,6 +1026,17 @@ describe("turn activity blocks (chronological interleave)", () => {
     expect(block.tools[0].detail).toBe("ERROR");
   });
 
+  it("shows a successful build summary once after streaming without warning", () => {
+    const store = readyWithProject();
+    store.chatSent();
+    store.agentEvent("delta", "작업했습니다.");
+    store.answerReceived("작업했습니다.\n\n빌드 성공", undefined, "빌드 성공");
+    expect(store.getState().log.slice(-2).map(({ kind, text }) => [kind, text])).toEqual([
+      ["agent", "작업했습니다."],
+      ["info", "빌드 성공"],
+    ]);
+  });
+
   it("keeps a build warning after streamed text without repeating the answer", () => {
     const store = readyWithProject();
     store.chatSent();

@@ -1661,23 +1661,15 @@ revision={}
     /// `Maps/eud-agent/` folder. Without a resolvable install there is nowhere to
     /// copy to; a failed copy is a warning and never changes the build verdict.
     fn deploy_to_starcraft(&self, result: &mut NativeBuildResult) {
-        let Ok(starcraft) = crate::map_context::resolve_starcraft_path(&self.dirs) else {
-            return;
-        };
-        match crate::native_build::deploy_output_map(
-            Path::new(&result.artifacts.output_map),
-            &starcraft,
-        ) {
-            Ok(path) => result.deployed_map = Some(path.to_string_lossy().into_owned()),
-            Err(message) => result.warnings.push(NativeBuildError {
-                source: "eud-agent".to_string(),
-                file: String::new(),
-                line: 0,
-                message,
-                raw: String::new(),
-                count: 1,
-            }),
-        }
+        let copy = crate::map_context::resolve_starcraft_path(&self.dirs)
+            .ok()
+            .map(|starcraft| {
+                crate::native_build::deploy_output_map(
+                    Path::new(&result.artifacts.output_map),
+                    &starcraft,
+                )
+            });
+        result.record_deployment(copy);
     }
 
     /// Whether a build of THIS project holds its marker.
@@ -2725,6 +2717,7 @@ fn preflight_refusal(errors: Vec<NativeBuildError>) -> NativeBuildResult {
         stderr: String::new(),
         log_path: String::new(),
         deployed_map: None,
+        deployment: crate::native_build::MapDeployment::NotAttempted,
         artifacts: NativeBuildArtifacts::default(),
     }
 }

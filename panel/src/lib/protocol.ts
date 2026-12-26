@@ -283,6 +283,7 @@ export interface AnswerMessage extends SessionScopedMessage {
   type: "answer";
   text: string;
   buildWarning?: string;
+  buildSummary?: string;
 }
 
 /** `plan {markdown, revision}` - propose_plan ended the turn; revision replaces. */
@@ -621,6 +622,7 @@ export interface ProjectBuildReport {
   outputMap: string;
   /** The copy placed in the installed StarCraft's `Maps/eud-agent/`, when one was made. */
   deployedMap: string | null;
+  deployment: "copied" | "failed" | "notAttempted" | "pathUnavailable" | "unknown";
   /** Absolute path of `build/euddraft/build.log`; null when it could not be written. */
   logPath: string | null;
 }
@@ -1375,6 +1377,7 @@ export function isAnswerMessage(value: unknown): value is AnswerMessage {
     value.type === "answer" &&
     hasSessionId(value) &&
     (value.buildWarning === undefined || typeof value.buildWarning === "string") &&
+    (value.buildSummary === undefined || typeof value.buildSummary === "string") &&
     typeof value.text === "string"
   );
 }

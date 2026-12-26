@@ -86,6 +86,8 @@ pub enum AutonomousPauseReason {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AutonomousBuildStatus {
     pub input_revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployment: Option<crate::native_build::MapDeployment>,
     pub diagnostics_fingerprint: String,
     pub error_count: usize,
     pub success: bool,
@@ -96,6 +98,7 @@ impl From<BuildProgress> for AutonomousBuildStatus {
     fn from(value: BuildProgress) -> Self {
         Self {
             input_revision: value.input_revision,
+            deployment: value.deployment,
             diagnostics_fingerprint: value.diagnostics_fingerprint,
             error_count: value.error_count,
             success: value.success,
@@ -125,6 +128,7 @@ impl From<AutonomousBuildStatus> for BuildProgress {
     fn from(value: AutonomousBuildStatus) -> Self {
         Self {
             input_revision: value.input_revision,
+            deployment: value.deployment,
             diagnostics_fingerprint: value.diagnostics_fingerprint,
             error_count: value.error_count,
             success: value.success,

@@ -24,7 +24,16 @@
     "madeOutput": "euddraft가 출력 맵을 새로 만들었습니다.",
     "fixErrors": "euddraft가 보고한 오류를 고친 뒤 다시 빌드해 주세요.",
     "outputMap": "출력 맵",
-    "deployedMap": "스타크래프트 복사본",
+    "emulator": "에뮬레이터 검사",
+    "notRun": "미실행",
+    "deployedMap": "StarCraft 복사",
+    "copy": {
+      "copied": "복사 완료",
+      "failed": "복사 실패 — 이전 맵이 남아 있을 수 있습니다. 게임에서 맵을 닫고 폴더 쓰기 권한을 확인한 뒤 다시 빌드하세요.",
+      "pathUnavailable": "미실행 — 설정에서 StarCraft 설치 경로를 확인하세요.",
+      "notAttempted": "복사하지 않음",
+      "unknown": "복사 여부를 확인할 수 없습니다."
+    },
     "exitCode": "euddraft 종료 코드",
     "fullLog": "전체 로그",
     "errorCount_one": "오류 {{count}}개",

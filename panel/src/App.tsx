@@ -1569,7 +1569,7 @@ export default function App() {
           sessionStore()?.contextUsageReceived(msg.tokenUsage);
           break;
         case "answer":
-          sessionStore()?.answerReceived(msg.text, msg.buildWarning);
+          sessionStore()?.answerReceived(msg.text, msg.buildWarning, msg.buildSummary);
           break;
         case "ask": {
           const targetSlot = sessionsRef.current.get(msg.sessionId);

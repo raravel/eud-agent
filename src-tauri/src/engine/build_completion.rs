@@ -6,6 +6,7 @@ pub(super) struct BuildCheck {
     pub(super) retried: bool,
     pub(super) map_retried: bool,
     pub(super) warning: Option<String>,
+    pub(super) summary: Option<String>,
 }
 
 impl BuildCheck {
@@ -19,6 +20,7 @@ impl BuildCheck {
 
 pub(super) enum CompletionIssue {
     Build(String),
+    BuildWarning(String),
     Map(String),
     Warning(String),
 }
@@ -30,14 +32,18 @@ impl CompletionIssue {
             Self::Map(reason) => Some(format!(
                 "[map verification]\n{reason}\nInspect the existing diagnostics. Fix only problems within this request. Rebuild after changing inputs and rerun the affected checks. Do not change tests to hide failures or start another worker. Report remaining issues and distinguish emulation from in-game verification."
             )),
-            Self::Warning(_) => None,
+            Self::Warning(_) | Self::BuildWarning(_) => None,
         }
     }
 
     pub(super) fn warning(&self) -> String {
         match self {
-            Self::Build(reason) => {
-                crate::tr!("engine.build.unverified", reason = reason).to_string()
+            Self::Build(reason) | Self::BuildWarning(reason) => {
+                format!(
+                    "{} {}",
+                    crate::tr!("engine.build.unverified", reason = reason),
+                    crate::tr!("engine.build.unchecked")
+                )
             }
             Self::Map(reason) | Self::Warning(reason) => {
                 crate::tr!("engine.map_check.unverified", reason = reason).to_string()
@@ -81,7 +87,13 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
                 .unwrap_or(true),
         };
         if !changed && !self.runtime.sound_build_required() && !self.worker_build_pending() {
-            return None;
+            return latest.map(|build| {
+                CompletionIssue::BuildWarning(if build.input_revision == current {
+                    crate::tr!("engine.build.failed").to_string()
+                } else {
+                    crate::tr!("engine.build.stale").to_string()
+                })
+            });
         }
         Some(CompletionIssue::Build(match latest {
             None => crate::tr!("engine.build.missing").to_string(),
@@ -90,6 +102,49 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
             }
             Some(_) => crate::tr!("engine.build.failed").to_string(),
         }))
+    }
+
+    pub(super) fn set_build_notice(&mut self, issue: Option<&CompletionIssue>) {
+        use crate::native_build::MapDeployment;
+        self.build_check.summary = None;
+        self.build_check.warning = issue.map(CompletionIssue::warning);
+        if matches!(
+            issue,
+            Some(CompletionIssue::Build(_) | CompletionIssue::BuildWarning(_))
+        ) {
+            return;
+        }
+        let Some(deployment) = self
+            .runtime
+            .latest_build_progress()
+            .and_then(|b| b.deployment)
+        else {
+            return;
+        };
+        let emulator = if issue.is_some() {
+            crate::tr!("engine.map_check.review")
+        } else if self.runtime.automatic_map_check_passed() {
+            crate::tr!("engine.map_check.passed")
+        } else {
+            crate::tr!("engine.map_check.no_result")
+        };
+        let copy = match deployment {
+            MapDeployment::Copied => crate::tr!("engine.copy.copied"),
+            MapDeployment::Failed => crate::tr!("engine.copy.failed"),
+            MapDeployment::PathUnavailable => crate::tr!("engine.copy.path_unavailable"),
+            MapDeployment::NotAttempted => crate::tr!("engine.copy.not_attempted"),
+        };
+        let summary = format!(
+            "{} · {emulator} · {copy}",
+            crate::tr!("engine.build.passed")
+        );
+        if let Some(warning) = &mut self.build_check.warning {
+            *warning = format!("{summary}\n{warning}");
+        } else if deployment == MapDeployment::Failed {
+            self.build_check.warning = Some(summary);
+        } else {
+            self.build_check.summary = Some(summary);
+        }
     }
 
     fn worker_build_pending(&self) -> bool {

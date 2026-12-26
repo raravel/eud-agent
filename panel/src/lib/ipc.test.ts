@@ -1503,6 +1503,17 @@ describe("App notification settings commands", () => {
       count: 1,
     });
     expect(report.deployedMap).toBeNull();
+    expect(report.deployment).toBe("notAttempted");
+    const success = { ...report, ok: true, deployment: undefined };
+    for (const [fields, expected] of [
+      [{ deployment: "failed" }, "failed"],
+      [{ deployment: "pathUnavailable" }, "pathUnavailable"],
+      [{ deployedMap: "out.scx" }, "copied"],
+      [{}, "unknown"],
+    ] as const) {
+      const result = await runProjectBuild(vi.fn().mockResolvedValue({ ...success, ...fields }));
+      expect(result.deployment).toBe(expected);
+    }
     expect(report.logPath).toBe("C:\map\build\euddraft\build.log");
     expect("buildProgress" in report).toBe(false);
 

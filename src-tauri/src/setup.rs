@@ -1586,6 +1586,7 @@ pub struct ProjectBuildReport {
     /// Absolute path of the copy placed in the installed StarCraft's
     /// `Maps/eud-agent/`; `None` when no copy was made.
     pub deployed_map: Option<String>,
+    pub deployment: crate::native_build::MapDeployment,
     /// Absolute path of `build/euddraft/build.log`; `None` when it could not be written.
     pub log_path: Option<String>,
 }
@@ -1601,6 +1602,7 @@ impl From<crate::native_build::NativeBuildResult> for ProjectBuildReport {
             output_excerpt,
             output_map: result.artifacts.output_map,
             deployed_map: result.deployed_map,
+            deployment: result.deployment,
             log_path: Some(result.log_path).filter(|path| !path.is_empty()),
         }
     }
@@ -2875,6 +2877,7 @@ mod tests {
             stderr: String::new(),
             log_path: String::new(),
             deployed_map: Some("C:\\StarCraft\\Maps\\eud-agent\\out.scx".to_string()),
+            deployment: crate::native_build::MapDeployment::Copied,
             artifacts: crate::native_build::NativeBuildArtifacts {
                 build_dir: "build".to_string(),
                 wireframe_editor: None,
@@ -2896,6 +2899,7 @@ mod tests {
         assert!(report.ok);
         assert!(report.output_excerpt.len() < 200_000);
         assert_eq!(report.output_map, "build/[EUD]project.scx");
+        assert_eq!(report.deployment, crate::native_build::MapDeployment::Copied);
         assert_eq!(report.log_path, None);
         assert_eq!(
             report.deployed_map.as_deref(),

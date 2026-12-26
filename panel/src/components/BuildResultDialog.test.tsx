@@ -21,6 +21,7 @@ function report(overrides: Partial<ProjectBuildReport> = {}): ProjectBuildReport
     outputExcerpt: "euddraft 0.9.9",
     outputMap: "build/[EUD]project.scx",
     deployedMap: null,
+    deployment: "notAttempted",
     logPath: null,
     ...overrides,
   };
@@ -32,6 +33,7 @@ describe("BuildResultDialog", () => {
       <BuildResultDialog
         open={true}
         report={report({
+          deployment: "copied",
           deployedMap: "C:\\StarCraft\\Maps\\eud-agent\\out.scx",
           logPath: "C:\\Work\\map\\build\\euddraft\\build.log",
         })}
@@ -39,6 +41,9 @@ describe("BuildResultDialog", () => {
       />,
     );
     expect(screen.getByText("성공")).toBeInTheDocument();
+    expect(screen.getByText("에뮬레이터 검사")).toBeInTheDocument();
+    expect(screen.getByText("미실행")).toBeInTheDocument();
+    expect(screen.getByText("복사 완료")).toBeInTheDocument();
     expect(screen.getByText("build/[EUD]project.scx")).toBeInTheDocument();
     expect(
       screen.getByText("C:\\StarCraft\\Maps\\eud-agent\\out.scx"),
@@ -46,6 +51,23 @@ describe("BuildResultDialog", () => {
     expect(
       screen.getByText("C:\\Work\\map\\build\\euddraft\\build.log"),
     ).toBeInTheDocument();
+  });
+
+  it.each([
+    ["failed", /이전 맵이 남아 있을 수 있습니다/],
+    ["pathUnavailable", /설치 경로를 확인/],
+    ["notAttempted", /복사하지 않음/],
+  ] as const)("keeps the build verdict separate from %s", (deployment, expected) => {
+    render(
+      <BuildResultDialog
+        open={true}
+        report={report({ deployment })}
+        onOpenChange={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("성공")).toBeInTheDocument();
+    expect(screen.getByText(expected)).toBeInTheDocument();
+    expect(screen.queryByText("복사 완료")).not.toBeInTheDocument();
   });
 
   it("stays 성공 when euddraft only warned, and still lists the warning", () => {

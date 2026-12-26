@@ -289,6 +289,7 @@ pub enum ToolError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildProgress {
     pub input_revision: String,
+    pub deployment: Option<crate::native_build::MapDeployment>,
     pub diagnostics_fingerprint: String,
     pub error_count: usize,
     pub success: bool,
@@ -528,6 +529,7 @@ impl RequestState {
         let no_progress = pair_repeated || oscillating;
         let progress = BuildProgress {
             input_revision: input_revision.clone(),
+            deployment: Some(result.deployment),
             diagnostics_fingerprint,
             error_count,
             success: result.ok,
@@ -5368,6 +5370,7 @@ mod tests {
             stderr: String::new(),
             log_path: "build/euddraft/build.log".to_string(),
             deployed_map: None,
+            deployment: crate::native_build::MapDeployment::NotAttempted,
             artifacts: crate::native_build::NativeBuildArtifacts {
                 build_dir: "build".to_string(),
                 wireframe_editor: None,
@@ -9476,6 +9479,29 @@ mod tests {
             .unwrap();
         }
         assert_eq!(state.action_count, 0);
+    }
+
+    #[test]
+    fn deployment_outcomes_preserve_build_success_and_checkpoint_status() {
+        use crate::native_build::MapDeployment;
+        let mut state = RequestState::for_request("copy");
+        for (copy, expected) in [
+            (None, MapDeployment::PathUnavailable),
+            (Some(Ok(std::path::PathBuf::from("out.scx"))), MapDeployment::Copied),
+            (Some(Err("access denied".to_string())), MapDeployment::Failed),
+        ] {
+            let mut result = native_build_result(true, Vec::new());
+            result.record_deployment(copy);
+            assert!(result.ok);
+            assert_eq!(result.deployment, expected);
+            assert_eq!(result.deployed_map.is_some(), expected == MapDeployment::Copied);
+            assert_eq!(result.warnings.len(), usize::from(expected == MapDeployment::Failed));
+            state.record_build("revision".into(), &result);
+            let status = crate::autonomous::AutonomousBuildStatus::from(state.latest_build().unwrap().clone());
+            let restored: crate::autonomous::AutonomousBuildStatus =
+                serde_json::from_value(serde_json::to_value(status).unwrap()).unwrap();
+            assert_eq!(BuildProgress::from(restored).deployment, Some(expected));
+        }
     }
 
     #[test]

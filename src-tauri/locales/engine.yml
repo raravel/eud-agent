@@ -251,6 +251,33 @@ engine.autonomous.commit_subject:
 engine.autonomous.build_required:
   ko: 현재 runtime revision의 성공한 build_run이 없어 장시간 작업을 완료할 수 없습니다.
   en: The long-running task cannot complete because there is no successful build_run for the current runtime revision.
+engine.build.passed:
+  ko: 빌드 성공
+  en: Build succeeded
+engine.map_check.passed:
+  ko: 에뮬레이터 검사 통과
+  en: Emulator check passed
+engine.map_check.no_result:
+  ko: 에뮬레이터 검사 결과 없음
+  en: No emulator check result
+engine.map_check.review:
+  ko: 에뮬레이터 검사 확인 필요
+  en: Emulator check needs review
+engine.copy.copied:
+  ko: StarCraft 복사 완료
+  en: Copied to StarCraft
+engine.copy.path_unavailable:
+  ko: StarCraft 복사 미실행 — 설정에서 설치 경로를 확인하세요.
+  en: StarCraft copy skipped — check the installation path in settings.
+engine.copy.failed:
+  ko: StarCraft 복사 실패 — 이전 맵이 남아 있을 수 있습니다. 게임에서 맵을 닫고 폴더 쓰기 권한을 확인한 뒤 다시 빌드하세요.
+  en: StarCraft copy failed — an older map may still be present. Close the map in game, check folder permissions and rebuild.
+engine.copy.not_attempted:
+  ko: StarCraft 복사 미실행
+  en: StarCraft copy not attempted
+engine.build.unchecked:
+  ko: 에뮬레이터 검사와 StarCraft 복사는 현재 변경에 대해 확인되지 않았습니다.
+  en: Emulator check and StarCraft copy are unconfirmed for the current changes.
 engine.build.missing:
   ko: 변경 후 빌드 결과가 없습니다.
   en: No build result is available for these changes.

@@ -611,6 +611,15 @@ pub struct NativeBuildError {
     pub count: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MapDeployment {
+    NotAttempted,
+    PathUnavailable,
+    Copied,
+    Failed,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeBuildResult {
@@ -628,7 +637,32 @@ pub struct NativeBuildResult {
     /// Absolute path of the copy placed in the installed StarCraft's
     /// `Maps/eud-agent/` folder after a successful build; `None` when no copy was made.
     pub deployed_map: Option<String>,
+    pub deployment: MapDeployment,
     pub artifacts: NativeBuildArtifacts,
+}
+
+impl NativeBuildResult {
+    pub(crate) fn record_deployment(&mut self, copy: Option<Result<PathBuf, String>>) {
+        self.deployed_map = None;
+        self.deployment = match copy {
+            None => MapDeployment::PathUnavailable,
+            Some(Ok(path)) => {
+                self.deployed_map = Some(path.to_string_lossy().into_owned());
+                MapDeployment::Copied
+            }
+            Some(Err(message)) => {
+                self.warnings.push(NativeBuildError {
+                    source: "eud-agent".to_string(),
+                    file: String::new(),
+                    line: 0,
+                    message,
+                    raw: String::new(),
+                    count: 1,
+                });
+                MapDeployment::Failed
+            }
+        };
+    }
 }
 
 /// File name of the frozen euddraft distribution's launcher on this platform.
@@ -1610,6 +1644,7 @@ fn assemble_build_result(
         stderr: captured.stderr,
         log_path,
         deployed_map: None,
+        deployment: MapDeployment::NotAttempted,
         artifacts,
     }
 }

@@ -10638,6 +10638,7 @@ mod tests {
             stderr: String::new(),
             log_path: "E:/anywhere/build/euddraft/build.log".to_string(),
             deployed_map: None,
+            deployment: crate::native_build::MapDeployment::PathUnavailable,
             artifacts: crate::native_build::NativeBuildArtifacts {
                 build_dir: "build".to_string(),
                 wireframe_editor: None,
@@ -10654,6 +10655,7 @@ mod tests {
         assert!(value.get("stdout").is_none());
         assert!(value.get("stderr").is_none());
         assert_eq!(value["logPath"], "build/euddraft/build.log");
+        assert_eq!(value["deployment"], "pathUnavailable");
         assert_eq!(value["ok"], true);
         assert_eq!(value["warnings"], json!([]));
         let excerpt = value["outputExcerpt"].as_str().unwrap();
@@ -10687,6 +10689,7 @@ mod tests {
             stderr: "y\\z\"".repeat(20_000),
             log_path: String::new(),
             deployed_map: None,
+            deployment: crate::native_build::MapDeployment::NotAttempted,
             artifacts: crate::native_build::NativeBuildArtifacts {
                 build_dir: "build".to_string(),
                 wireframe_editor: None,

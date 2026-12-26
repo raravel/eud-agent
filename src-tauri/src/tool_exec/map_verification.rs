@@ -9,6 +9,8 @@ use std::{
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct MapChecks {
     automatic: Option<Issue>,
+    #[serde(default)]
+    automatic_passed: bool,
     initial_revision: Option<String>,
     original: BTreeMap<String, Option<String>>,
     passed_before: BTreeSet<String>,
@@ -71,6 +73,7 @@ impl MapChecks {
 
     fn built(&mut self, runtime: Option<&Value>) {
         self.automatic = runtime.map_or(Some(Issue::Unavailable), runtime_issue);
+        self.automatic_passed = self.automatic.is_none();
         // A rebuild supersedes old observations, but does not itself verify a failed scenario.
         self.tests.retain(|_, issue| {
             if !issue.blocks() {
@@ -177,6 +180,13 @@ fn runtime_issue(runtime: &Value) -> Option<Issue> {
 }
 
 impl SessionToolRuntime {
+    pub(crate) fn automatic_map_check_passed(&self) -> bool {
+        self.request_state
+            .lock()
+            .as_ref()
+            .is_some_and(|s| s.map_checks.automatic_passed)
+    }
+
     pub(crate) fn start_map_checks(&self, id: &str, initial: &str) {
         if !crate::map_test::available() {
             return;

@@ -2061,6 +2061,15 @@ export async function runProjectBuild(
     outputExcerpt: value.outputExcerpt,
     outputMap: value.outputMap,
     deployedMap: typeof value.deployedMap === "string" ? value.deployedMap : null,
+    deployment: !value.ok
+      ? "notAttempted"
+      : value.deployment === "failed" ||
+          value.deployment === "pathUnavailable" ||
+          value.deployment === "notAttempted"
+        ? value.deployment
+        : typeof value.deployedMap === "string" && value.deployedMap.length > 0
+          ? "copied"
+          : "unknown",
     logPath: typeof value.logPath === "string" ? value.logPath : null,
   };
 }

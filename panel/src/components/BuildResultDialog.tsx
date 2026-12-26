@@ -154,14 +154,17 @@ export function BuildResultDialog({
               <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
                 <dt className="text-muted-foreground">{t("app.build.outputMap")}</dt>
                 <dd className="break-all">{report.outputMap}</dd>
-                {report.deployedMap && (
-                  <>
-                    <dt className="text-muted-foreground">
-                      {t("app.build.deployedMap")}
-                    </dt>
-                    <dd className="break-all">{report.deployedMap}</dd>
-                  </>
-                )}
+                <dt className="text-muted-foreground">{t("app.build.emulator")}</dt>
+                <dd>{t("app.build.notRun")}</dd>
+                <dt className="text-muted-foreground">{t("app.build.deployedMap")}</dt>
+                <dd className="break-all">
+                  <span className={report.deployment === "failed" ? "text-amber-500" : undefined}>
+                    {t(`app.build.copy.${report.deployment}`)}
+                  </span>
+                  {report.deployment === "copied" && report.deployedMap && (
+                    <div>{report.deployedMap}</div>
+                  )}
+                </dd>
                 <dt className="text-muted-foreground">{t("app.build.exitCode")}</dt>
                 <dd>{report.rawStatus}</dd>
                 {report.logPath && (
