@@ -1326,6 +1326,7 @@ impl NativeProject {
     pub fn revision(&self) -> Result<String, String> {
         let mut hasher = Sha256::new();
         hasher.update(serde_json::to_vec(&self.manifest).map_err(|error| error.to_string())?);
+        hasher.update(sha256_file(&self.source_map_path()?)?.as_bytes());
         hasher.update(serde_json::to_vec(&self.dat.standard).map_err(|error| error.to_string())?);
         hasher.update(serde_json::to_vec(&self.dat.xdat).map_err(|error| error.to_string())?);
         hasher.update(serde_json::to_vec(&self.dat.tbl).map_err(|error| error.to_string())?);
@@ -3181,6 +3182,30 @@ mod tests {
             assert!(NativeProject::open(&root).is_err());
         }
         write_json(&manifest_path, &base).unwrap();
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn revision_tracks_source_map_bytes_but_not_build_output() {
+        let (root, project) = project("source-map-revision");
+        let source = project.source_map_path().unwrap();
+        let original = fs::read(&source).unwrap();
+        let before = project.revision().unwrap();
+        fs::write(project.output_map_path().unwrap(), b"built map").unwrap();
+        assert_eq!(project.revision().unwrap(), before);
+
+        let mut edited = original.clone();
+        edited[0] ^= 1;
+        fs::write(&source, edited).unwrap();
+        let after = project.revision().unwrap();
+        assert_ne!(after, before);
+        let reopened = NativeProject::open(&root).unwrap();
+        assert_eq!(reopened.revision().unwrap(), after);
+
+        fs::write(&source, original).unwrap();
+        assert_eq!(project.revision().unwrap(), before);
+        fs::remove_file(&source).unwrap();
+        assert!(project.revision().is_err());
         fs::remove_dir_all(root).ok();
     }
 

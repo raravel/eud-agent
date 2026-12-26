@@ -11996,6 +11996,13 @@ mod tests {
             )
             .unwrap();
         assert_eq!(engine.autonomous_completion_blocker().unwrap(), None);
+        let root = engine.runtime.project_root().unwrap();
+        fs::write(root.join("maps/source.scx"), b"edited map").unwrap();
+        assert!(engine
+            .autonomous_completion_blocker()
+            .unwrap()
+            .unwrap()
+            .contains("build_run"));
         fs::remove_dir_all(base).ok();
     }
 
