@@ -451,10 +451,7 @@ pub fn run() {
                 writes.clone(),
                 registry.clone(),
             );
-            if let Err(error) = map_service.recover_team_tasks() {
-                eprintln!("eud-agent: team map task restart recovery failed: {error}");
-            }
-            app.manage(map_service);
+            app.manage(map_service.clone());
             let services = tool_exec::ToolServices::new(
                 data_dirs.clone(),
                 candidates,
@@ -479,12 +476,6 @@ pub fn run() {
             // `%appdata%\eud-agent\sessions\` (decision A/D). Built before the
             // config builder moves `data_dirs` into the project-state provider.
             let session_store = session::SessionStore::new(&data_dirs);
-            if let Err(error) = session_store.recover_interrupted_autonomous_runs() {
-                eprintln!("eud-agent: autonomous restart recovery failed: {error}");
-            }
-            if let Err(error) = session_store.recover_interrupted_workers() {
-                eprintln!("eud-agent: worker restart recovery failed: {error}");
-            }
             // Extract every conversation's searchable text in the background so
             // the sidebar's first content search reads no session record.
             let session_search =
@@ -493,7 +484,7 @@ pub fn run() {
                 session_search.clone(),
                 session_store.clone(),
             ));
-            tauri::async_runtime::spawn_blocking(move || session_search.warm_up());
+            let recovery_store = session_store.clone();
 
             // Each engine reads memory, wiki, project state, and the project
             // map from its own session's project handle.
@@ -531,6 +522,28 @@ pub fn run() {
                 dispatcher: std::sync::Arc::new(remote::dispatch::TauriDispatcher::new(app_handle)),
             });
             remote::forward_pairing_notices(app.handle().clone(), &remote_server);
+            let (started, acquired) = std::sync::mpsc::sync_channel(0);
+            std::thread::Builder::new()
+                .name("session-recovery".into())
+                .spawn(move || {
+                    let gate = session::STARTUP_GATE.lock();
+                    if started.send(()).is_err() {
+                        return;
+                    }
+                    let plan = recovery_store.recovery_plan();
+                    if let Err(error) = map_service.recover_startup_tasks(&plan.teams) {
+                        eprintln!("eud-agent: team map task restart recovery failed: {error}");
+                    }
+                    if let Err(error) = recovery_store.recover_autonomous(&plan.autonomous) {
+                        eprintln!("eud-agent: autonomous restart recovery failed: {error}");
+                    }
+                    if let Err(error) = recovery_store.recover_workers(&plan.workers) {
+                        eprintln!("eud-agent: worker restart recovery failed: {error}");
+                    }
+                    drop(gate);
+                    session_search.warm_up();
+                })?;
+            acquired.recv()?;
             let tray_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 remote_server.start_from_config().await;

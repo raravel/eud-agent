@@ -478,6 +478,27 @@ beforeEach(() => {
 });
 
 describe("App project launcher", () => {
+  it("opens a project while the initial provider check is pending and ignores its late reply", async () => {
+    const baseInvoke = tauri.invoke.getMockImplementation();
+    let finish!: (value: unknown) => void;
+    const pending = new Promise((resolve) => { finish = resolve; });
+    tauri.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "project_take_launch_request") return null;
+      if (command === "setup_status") return pending;
+      if (command === "setup_pick_project_path") return baseInvoke?.("project_open", { path: "C:/Project" });
+      return baseInvoke?.(command, args);
+    });
+    render(<App />);
+    const open = await screen.findByRole("button", { name: /프로젝트 파일 열기/ });
+    await waitFor(() => expect(open).toBeEnabled());
+    fireEvent.click(open);
+    expect(await screen.findByRole("button", { name: "Session A, 유휴" })).toBeInTheDocument();
+    await act(async () => {
+      finish({ ...await baseInvoke?.("setup_status"), projectValid: false, setupRequired: true, environmentRequired: true });
+    });
+    expect(screen.getByRole("button", { name: "Session A, 유휴" })).toBeInTheDocument();
+  });
+
   it("opens the ordered E2 import dialog from the launcher without replacing E3", async () => {
     const baseInvoke = tauri.invoke.getMockImplementation();
     tauri.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {

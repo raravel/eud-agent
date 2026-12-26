@@ -28,6 +28,13 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::config::DataDirs;
 use crate::memory::write_atomic_bytes;
 
+mod recovery;
+
+// Startup spans several store calls, including Map callbacks. Hold this outer
+// gate across them while retaining the ordinary per-operation write lock.
+pub(crate) static STARTUP_GATE: parking_lot::ReentrantMutex<()> =
+    parking_lot::const_reentrant_mutex(());
+
 const SCHEMA_VERSION: u32 = 5;
 const INDEX_FILE: &str = "index.json";
 static SESSION_WRITE_LOCK: Mutex<()> = Mutex::new(());
@@ -319,6 +326,7 @@ impl LegacySessionImport {
         if self.committed {
             return Ok(());
         }
+        let _startup = STARTUP_GATE.lock();
         let _guard = SESSION_WRITE_LOCK
             .lock()
             .map_err(|_| anyhow::anyhow!("session store lock poisoned"))?;
@@ -867,14 +875,16 @@ impl SessionStore {
     /// with the process, so it is `interrupted`. Its uncommitted edits become
     /// the next turn's external-edit commit. Returns how many changed.
     pub fn recover_interrupted_workers(&self) -> anyhow::Result<usize> {
+        let _startup = STARTUP_GATE.lock();
+        self.recover_workers(&self.recovery_plan().workers)
+    }
+
+    pub(crate) fn recover_workers(&self, ids: &[String]) -> anyhow::Result<usize> {
         let _guard = self.lock()?;
         let now = now_unix_millis();
         let mut changed = 0;
-        for meta in self.read_index().sessions {
-            if meta.kind != SessionKind::Eps {
-                continue;
-            }
-            let mut record = self.load_unlocked(&meta.id)?;
+        for id in ids {
+            let mut record = self.load_unlocked(id)?;
             let mut dirty = false;
             for worker in &mut record.workers {
                 if worker.status.is_active() {
@@ -949,15 +959,21 @@ impl SessionStore {
         &self,
         candidate_valid: impl Fn(&crate::team::TeamTask, &SessionRecord) -> bool,
     ) -> anyhow::Result<TeamTaskRecovery> {
+        let _startup = STARTUP_GATE.lock();
+        self.recover_team_records(&self.recovery_plan().teams, candidate_valid)
+    }
+
+    pub(crate) fn recover_team_records(
+        &self,
+        ids: &[String],
+        candidate_valid: impl Fn(&crate::team::TeamTask, &SessionRecord) -> bool,
+    ) -> anyhow::Result<TeamTaskRecovery> {
         use crate::team::TeamTaskStatus;
         let _guard = self.lock()?;
         let now = now_unix_millis();
         let mut recovery = TeamTaskRecovery::default();
-        for meta in self.read_index().sessions {
-            if meta.kind != SessionKind::Eps {
-                continue;
-            }
-            let mut record = self.load_unlocked(&meta.id)?;
+        for id in ids {
+            let mut record = self.load_unlocked(id)?;
             let mut changed = false;
             for task in &mut record.team_tasks {
                 let next = match task.status {
@@ -1068,11 +1084,15 @@ impl SessionStore {
     ///
     /// This is called once by application startup, never by ordinary store construction.
     pub fn recover_interrupted_autonomous_runs(&self) -> anyhow::Result<usize> {
+        let _startup = STARTUP_GATE.lock();
+        self.recover_autonomous(&self.recovery_plan().autonomous)
+    }
+
+    pub(crate) fn recover_autonomous(&self, ids: &[String]) -> anyhow::Result<usize> {
         let _guard = self.lock()?;
-        let sessions = self.read_index().sessions;
         let mut recovered = 0_usize;
-        for meta in sessions {
-            let mut record = self.load_unlocked(&meta.id)?;
+        for id in ids {
+            let mut record = self.load_unlocked(id)?;
             let Some(run) = record.autonomous_run.as_mut() else {
                 continue;
             };
@@ -1518,10 +1538,17 @@ impl SessionStore {
         Ok(attached)
     }
 
-    fn lock(&self) -> anyhow::Result<MutexGuard<'static, ()>> {
-        SESSION_WRITE_LOCK
+    fn lock(
+        &self,
+    ) -> anyhow::Result<(
+        parking_lot::ReentrantMutexGuard<'static, ()>,
+        MutexGuard<'static, ()>,
+    )> {
+        let startup = STARTUP_GATE.lock();
+        let guard = SESSION_WRITE_LOCK
             .lock()
-            .map_err(|_| anyhow::anyhow!("session store lock poisoned"))
+            .map_err(|_| anyhow::anyhow!("session store lock poisoned"))?;
+        Ok((startup, guard))
     }
 
     fn load_unlocked(&self, id: &str) -> anyhow::Result<SessionRecord> {
@@ -3789,6 +3816,32 @@ mod worker_tests {
             Some("parent")
         );
         assert_eq!(sessions.load("parent").unwrap().workers.len(), 1);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn startup_skips_idle_sessions_and_rechecks_changed_records() {
+        let (base, sessions) = store("startup-index");
+        let idle = parent(vec![worker("done", WorkerStatus::Settled)]);
+        sessions.save(&idle).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(sessions.record_path(&idle.meta.id))
+            .unwrap()
+            .set_modified(SystemTime::now() - std::time::Duration::from_secs(60))
+            .unwrap();
+        assert!(sessions.recovery_plan().workers.is_empty());
+        let cache = sessions.dirs.app_local_data().join("session-recovery-v1.json");
+        let cached: serde_json::Value = serde_json::from_slice(&fs::read(&cache).unwrap()).unwrap();
+        assert!(cached.get("parent").is_some());
+        assert!(sessions.recovery_plan().workers.is_empty());
+        sessions
+            .save(&parent(vec![worker("live", WorkerStatus::Running)]))
+            .unwrap();
+        assert_eq!(sessions.recovery_plan().workers, vec![idle.meta.id]);
+        fs::write(cache, b"bad cache").unwrap();
+        assert_eq!(sessions.recover_interrupted_workers().unwrap(), 1);
+        assert!(sessions.recovery_plan().workers.is_empty());
         let _ = fs::remove_dir_all(base);
     }
 

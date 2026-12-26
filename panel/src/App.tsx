@@ -179,6 +179,7 @@ import {
   setupCreateProject,
   setupPickProjectPath,
   setupProjectOpen,
+  setupStatus,
   setupProviderSelect,
   projectExportE3s,
   datWikiSchema,
@@ -627,6 +628,7 @@ export default function App() {
   }));
   const bootstrapActiveRef = useRef(false);
   const [setup, setSetup] = useState<SetupMessage | null>(null);
+  const setupRevision = useRef(0);
   const bootstrapRunningRef = useRef(false);
   const euddraftActionRef = useRef(false);
   const [euddraftAction, setEuddraftAction] = useState<
@@ -1455,6 +1457,7 @@ export default function App() {
           );
           break;
         case "setup":
+          setupRevision.current += 1;
           const pendingE2Completion = pendingE2CompletionRef.current;
           const e2ProjectOpened =
             pendingE2Completion !== null &&
@@ -1908,7 +1911,16 @@ export default function App() {
           unlisten();
           return;
         }
-        await client.send({ type: "setup_status" });
+        const revision = setupRevision.current;
+        void setupStatus()
+          .then((status) => {
+            if (!cancelled && revision === setupRevision.current) onMessage(status);
+          })
+          .catch((error) => {
+            if (!cancelled && revision === setupRevision.current) {
+              setLauncherError(i18n.t("app.launcher.startInfoFailed", { error: String(error) }));
+            }
+          });
         await drainLaunchRequest();
       } catch (error) {
         if (!cancelled) setLauncherError(i18n.t("app.launcher.startInfoFailed", { error: String(error) }));

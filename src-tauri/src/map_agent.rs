@@ -2438,10 +2438,15 @@ impl MapAgentService {
     /// leaves an unconfirmed receipt that would refuse every later turn, and
     /// nobody sits in that session to reset it by hand. Its candidate, draft
     /// state, and panel log stay; only the model-side thread restarts.
+    #[cfg(test)]
     pub(crate) fn recover_team_tasks(&self) -> Result<usize, String> {
+        self.recover_startup_tasks(&self.sessions.recovery_plan().teams)
+    }
+
+    pub(crate) fn recover_startup_tasks(&self, ids: &[String]) -> Result<usize, String> {
         let recovery = self
             .sessions
-            .recover_interrupted_team_tasks(|task, session| {
+            .recover_team_records(ids, |task, session| {
                 let Some(candidate) = task.candidate.as_ref() else {
                     return false;
                 };

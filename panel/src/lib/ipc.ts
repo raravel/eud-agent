@@ -1229,6 +1229,10 @@ function parseRecentProject(value: unknown): RecentProject {
   };
 }
 
+export async function setupStatus(invoke: InvokeFn = tauriInvoke): Promise<SetupMessage> {
+  return parseSetupResponse(await invoke("setup_status", {}), "setup_status");
+}
+
 export async function setupProjectOpen(
   path: string,
   invoke: InvokeFn = tauriInvoke,
