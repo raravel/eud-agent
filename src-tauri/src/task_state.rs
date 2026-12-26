@@ -251,6 +251,8 @@ pub struct ScopedWorkflowState {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ActiveTaskProjection {
     pub revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_turn: Option<TurnFacts>,
     #[serde(default)]
     pub workflow: ScopedWorkflowState,
     pub topic: Option<StateFact>,
@@ -358,6 +360,21 @@ pub struct TaskStateDelta {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TurnFacts {
+    pub request_id: String,
+    pub client_turn_id: String,
+    pub approved_plan_sha256: Option<String>,
+    pub changed_files: Vec<String>,
+    pub omitted_files: usize,
+    pub journal_entries: usize,
+    pub inputs_changed: bool,
+    pub build: Option<crate::autonomous::AutonomousBuildStatus>,
+    pub build_current: bool,
+    pub checks: Option<crate::tool_exec::map_verification::CheckEvidence>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
@@ -365,6 +382,9 @@ pub struct TaskStateDelta {
     deny_unknown_fields
 )]
 pub enum TaskStateEventKind {
+    TurnRecorded {
+        facts: Box<TurnFacts>,
+    },
     SemanticDelta {
         delta: TaskStateDelta,
     },
@@ -850,6 +870,14 @@ fn apply_event(
     branch_prefix: &[&TaskStateEvent],
 ) -> Result<(), String> {
     match &event.kind {
+        TaskStateEventKind::TurnRecorded { facts } => {
+            if event.request_id.as_ref() != Some(&facts.request_id)
+                || event.client_turn_id.as_ref() != Some(&facts.client_turn_id)
+            {
+                return Err("turn evidence does not match its event".into());
+            }
+            projection.last_turn = Some((**facts).clone());
+        }
         TaskStateEventKind::SemanticDelta { delta } => {
             if delta.base_revision != projection.revision {
                 return Err(format!(
@@ -1817,12 +1845,7 @@ pub struct TaskStateCompilerInput<'a> {
     pub previous_projection: &'a ActiveTaskProjection,
     pub current_user_text: &'a str,
     pub resolved_mentions: Option<&'a str>,
-    pub request_id: &'a str,
-    pub client_turn_id: &'a str,
     pub approved_plan: Option<&'a str>,
-    pub foreground_result: &'a str,
-    pub journal_summary: &'a str,
-    pub build_evidence: Option<&'a serde_json::Value>,
     pub artifact_candidates: &'a [ArtifactCandidate],
 }
 
@@ -1836,23 +1859,157 @@ impl TaskStateCompilerInput<'_> {
                 16 * 1024,
             ),
             ("approved plan", self.approved_plan.unwrap_or(""), 32 * 1024),
-            ("foreground result", self.foreground_result, 64 * 1024),
-            ("journal summary", self.journal_summary, 32 * 1024),
         ] {
             if text.len() > limit {
                 return Err(format!("task state compiler {name} exceeds its byte limit"));
             }
         }
-        let input = serde_json::to_string(self).map_err(|error| error.to_string())?;
+        let mut input = serde_json::to_value(self).map_err(|e| e.to_string())?;
+        input["artifactCandidates"] = serde_json::json!(self
+            .artifact_candidates
+            .iter()
+            .map(|a| &a.path)
+            .collect::<Vec<_>>());
+        let prior = input["previousProjection"].as_object_mut().unwrap();
+        for key in ["lastTurn", "workflow", "revision"] {
+            prior.remove(key);
+        }
+        for value in prior.values_mut() {
+            let strip = |item: &mut serde_json::Value| {
+                if let Some(fields) = item.as_object_mut() {
+                    fields.remove("provenance");
+                    fields.remove("sha256");
+                }
+            };
+            if let Some(items) = value.as_array_mut() {
+                items.iter_mut().for_each(strip);
+            } else {
+                strip(value);
+            }
+        }
+        let input = input.to_string();
         if input.len() > MAX_COMPILER_INPUT_BYTES {
             return Err(format!(
-                "task state compiler input is {} bytes, over the {MAX_COMPILER_INPUT_BYTES}-byte limit",
-                input.len()
+                "task state compiler input exceeds {MAX_COMPILER_INPUT_BYTES} bytes"
             ));
         }
         Ok(format!(
-            "You are a bounded active-task state compiler. Return exactly one JSON object matching the supplied schema. Do not call tools, inspect files, infer authority, or emit Markdown/prose. Use only the inline input. Preserve exact target-set membership and counts. Emit only upsert, supersede, remove, or close_request operations. Every upsert must include valid exact provenance from the supplied user turn, approved plan, or listed project artifact; never claim accepted or promoted state without qualifying provenance. Active state grants no write, map, attachment, editor, journal, or tool authority.\n\n[compiler input]\n{input}\n\n[compiler semantics]\nThis is a one-pass extraction of session context, not a new planning or design task. Emit each changed requirement once; do not duplicate a fact across collections. Preserve every explicit target-set member. Copy exact quotes verbatim; do not paraphrase provenance or invent hashes. Use existing IDs when updating facts. Set baseRevision to previousProjection.revision. Explicit user requirements are active; unapproved alternatives are proposed. A completed foreground answer is not user acceptance. Accepted status requires approved-plan or accepted-journal provenance. close_request only supersedes existing active/proposed blockers that carry this request's approved-plan or accepted-journal provenance; it does not complete goals. Omit close_request when no such blocker exists. If nothing changed, return the unchanged baseRevision with an empty operations array. Return the delta directly without reconsidering equivalent IDs, quote lengths, or classifications."
+            "Extract only changed goals, targets, constraints, decisions, blockers, acceptance criteria and authoritative artifact references. Return JSON matching the schema, no tools or prose. Empty operations means no change. Preserve exact target membership and counts. Use existing IDs for updates, null for new facts. Each upsert needs a verbatim nonempty exactQuote from currentUserText, approvedPlan or a listed project artifact. Explicit user requirements are active. Accepted status requires approved plan evidence. Never invent authority or infer task completion.\n\n[compiler input]\n{input}"
         ))
+    }
+
+    pub fn bind_delta(
+        &self,
+        mut value: serde_json::Value,
+        client_turn_id: &str,
+        request_id: &str,
+    ) -> Result<TaskStateDelta, String> {
+        use serde_json::json;
+        let body = value
+            .as_object_mut()
+            .ok_or("compiler result must be an object")?;
+        if body
+            .insert(
+                "baseRevision".into(),
+                json!(self.previous_projection.revision),
+            )
+            .is_some()
+        {
+            return Err("unexpected compiler revision".into());
+        }
+        for op in body
+            .get_mut("operations")
+            .and_then(|v| v.as_array_mut())
+            .ok_or("missing operations")?
+        {
+            if op["op"] == "close_request" {
+                if op
+                    .as_object_mut()
+                    .unwrap()
+                    .insert("requestId".into(), json!(request_id))
+                    .is_some()
+                {
+                    return Err("unexpected compiler request id".into());
+                }
+            }
+            if op["op"] != "upsert" {
+                continue;
+            }
+            let entity = op.get_mut("entity").ok_or("missing entity")?;
+            let key = match entity["entityType"].as_str() {
+                Some("target_set") => "targetSet",
+                Some("authoritative_artifact") => "artifact",
+                _ => "fact",
+            };
+            let item = entity
+                .get_mut(key)
+                .and_then(|v| v.as_object_mut())
+                .ok_or("missing fact")?;
+            if item.get("id").is_some_and(|id| id.is_null()) {
+                item.insert("id".into(), json!(uuid::Uuid::new_v4().to_string()));
+            } else if !item
+                .get("id")
+                .and_then(|id| id.as_str())
+                .is_some_and(|id| projection_contains_id(self.previous_projection, id))
+            {
+                return Err("unknown fact id; new facts require null".into());
+            }
+            let artifact_hash = |path: &str| {
+                self.artifact_candidates
+                    .iter()
+                    .find(|entry| entry.path == path)
+                    .map(|entry| entry.sha256.as_str())
+                    .ok_or("unlisted compiler artifact")
+            };
+            if key == "artifact" {
+                let hash = artifact_hash(
+                    item.get("path")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default(),
+                )?;
+                if item.insert("sha256".into(), json!(hash)).is_some() {
+                    return Err("unexpected compiler artifact hash".into());
+                }
+            }
+            for source in item
+                .get_mut("provenance")
+                .and_then(|v| v.as_array_mut())
+                .ok_or("missing provenance")?
+            {
+                let fields = source.as_object_mut().ok_or("invalid provenance")?;
+                if ["sha256", "requestId", "clientTurnId"]
+                    .iter()
+                    .any(|key| fields.contains_key(*key))
+                {
+                    return Err("unexpected compiler provenance metadata".into());
+                }
+                match fields.get("kind").and_then(|v| v.as_str()) {
+                    Some("user_turn") => {
+                        fields
+                            .entry("clientTurnId")
+                            .or_insert(json!(client_turn_id));
+                    }
+                    Some("approved_plan") => {
+                        let plan = self.approved_plan.ok_or("no approved plan")?;
+                        fields.entry("requestId").or_insert(json!(request_id));
+                        fields
+                            .entry("sha256")
+                            .or_insert(json!(sha256_bytes(plan.as_bytes())));
+                    }
+                    Some("project_artifact") => {
+                        let hash = artifact_hash(
+                            fields
+                                .get("path")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or_default(),
+                        )?;
+                        fields.entry("sha256").or_insert(json!(hash));
+                    }
+                    _ => return Err("unsupported compiler provenance".into()),
+                }
+            }
+        }
+        parse_compiler_delta(&value.to_string())
     }
 }
 
@@ -1884,9 +2041,8 @@ pub fn compiler_output_schema() -> serde_json::Value {
         r##"{
   "type": "object",
   "additionalProperties": false,
-  "required": ["baseRevision", "operations"],
+  "required": ["operations"],
   "properties": {
-    "baseRevision": { "type": "integer", "minimum": 0 },
     "operations": {
       "type": "array",
       "minItems": 0,
@@ -1924,10 +2080,9 @@ pub fn compiler_output_schema() -> serde_json::Value {
           {
             "type": "object",
             "additionalProperties": false,
-            "required": ["op", "requestId"],
+            "required": ["op"],
             "properties": {
-              "op": { "type": "string", "const": "close_request" },
-              "requestId": { "type": "string" }
+              "op": { "type": "string", "const": "close_request" }
             }
           }
         ]
@@ -1944,43 +2099,29 @@ pub fn compiler_output_schema() -> serde_json::Value {
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["kind", "clientTurnId", "exactQuote"],
+          "required": ["kind", "exactQuote"],
           "properties": {
             "kind": { "type": "string", "const": "user_turn" },
-            "clientTurnId": { "type": "string" },
             "exactQuote": { "type": "string", "minLength": 1, "maxLength": 2048 }
           }
         },
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["kind", "requestId", "sha256", "exactQuote"],
+          "required": ["kind", "exactQuote"],
           "properties": {
             "kind": { "type": "string", "const": "approved_plan" },
-            "requestId": { "type": "string" },
-            "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
             "exactQuote": { "type": "string", "minLength": 1, "maxLength": 2048 }
           }
         },
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["kind", "path", "sha256", "exactQuote"],
+          "required": ["kind", "path", "exactQuote"],
           "properties": {
             "kind": { "type": "string", "const": "project_artifact" },
             "path": { "type": "string" },
-            "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
             "exactQuote": { "type": "string", "minLength": 1, "maxLength": 2048 }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["kind", "requestId", "entryId"],
-          "properties": {
-            "kind": { "type": "string", "const": "accepted_journal" },
-            "requestId": { "type": "string" },
-            "entryId": { "type": "string" }
           }
         }
       ]
@@ -1996,7 +2137,7 @@ pub fn compiler_output_schema() -> serde_json::Value {
       "additionalProperties": false,
       "required": ["id", "status", "text", "provenance"],
       "properties": {
-        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "id": { "type": ["string", "null"], "minLength": 1, "maxLength": 128 },
         "status": { "$ref": "#/$defs/status" },
         "text": { "type": "string", "minLength": 1, "maxLength": 2048 },
         "provenance": { "$ref": "#/$defs/provenanceList" }
@@ -2007,7 +2148,7 @@ pub fn compiler_output_schema() -> serde_json::Value {
       "additionalProperties": false,
       "required": ["id", "status", "name", "expectedCount", "members", "provenance"],
       "properties": {
-        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "id": { "type": ["string", "null"], "minLength": 1, "maxLength": 128 },
         "status": { "$ref": "#/$defs/status" },
         "name": { "type": "string", "minLength": 1, "maxLength": 2048 },
         "expectedCount": { "type": ["integer", "null"], "minimum": 0, "maximum": 256 },
@@ -2022,12 +2163,11 @@ pub fn compiler_output_schema() -> serde_json::Value {
     "artifact": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "path", "role", "sha256", "status", "provenance"],
+      "required": ["id", "path", "role", "status", "provenance"],
       "properties": {
-        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "id": { "type": ["string", "null"], "minLength": 1, "maxLength": 128 },
         "path": { "type": "string" },
         "role": { "type": "string", "enum": ["spec", "source", "plan", "decision", "worklog"] },
-        "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
         "status": { "type": "string", "enum": ["draft", "accepted", "superseded"] },
         "provenance": { "$ref": "#/$defs/provenanceList" }
       }
@@ -2295,6 +2435,41 @@ mod tests {
     }
 
     #[test]
+    fn compiler_binds_approved_sources_and_rejects_forged_metadata() {
+        let prior = ActiveTaskProjection {
+            revision: 7,
+            ..Default::default()
+        };
+        let candidates = [ArtifactCandidate {
+            path: "spec.md".into(),
+            sha256: "a".repeat(64),
+        }];
+        let input = TaskStateCompilerInput {
+            previous_projection: &prior,
+            current_user_text: "continue",
+            resolved_mentions: None,
+            approved_plan: Some("keep 80"),
+            artifact_candidates: &candidates,
+        };
+        let prompt = input.prompt().unwrap();
+        assert!(prompt.contains("spec.md"));
+        assert!(!prompt.contains(&candidates[0].sha256));
+        let mut output = serde_json::json!({"operations":[{"op":"upsert","entity":{
+            "entityType":"decision","fact":{"id":null,"text":"keep 80","status":"accepted",
+            "provenance":[{"kind":"approved_plan","exactQuote":"keep 80"}]}
+        }}]});
+        let delta = input.bind_delta(output.clone(), "turn", "request").unwrap();
+        assert_eq!(delta.base_revision, 7);
+        let bound = serde_json::to_value(delta).unwrap();
+        let source = &bound["operations"][0]["entity"]["fact"]["provenance"][0];
+        assert_eq!(source["requestId"], "request");
+        assert_eq!(source["sha256"], sha256_bytes(b"keep 80"));
+        output["operations"][0]["entity"]["fact"]["provenance"][0]["sha256"] =
+            serde_json::json!("fake");
+        assert!(input.bind_delta(output, "turn", "request").is_err());
+    }
+
+    #[test]
     fn compiler_output_schema_uses_supported_union_and_constant_shapes() {
         fn assert_typed_constants(value: &serde_json::Value) -> usize {
             match value {
@@ -2324,7 +2499,7 @@ mod tests {
             }
         }
 
-        assert_eq!(assert_typed_constants(&compiler_output_schema()), 16);
+        assert_eq!(assert_typed_constants(&compiler_output_schema()), 15);
     }
     #[test]
     fn compilation_failure_detail_is_bounded_and_legacy_compatible() {

@@ -65,7 +65,7 @@ pub enum RunOutcome {
 
 pub trait RuntimeExecutor: Send {
     fn run_foreground(&mut self, request: ForegroundRequest) -> AdapterFuture<'_, RunOutcome>;
-    fn run_structured(&mut self, request: StructuredJobRequest) -> AdapterFuture<'_, RunOutcome>;
+    fn run_structured(&mut self, request: StructuredJobRequest) -> AdapterFuture<'static, RunOutcome>;
     fn reset(&mut self) -> AdapterFuture<'_, Result<(), ProviderRuntimeError>>;
     fn compact(
         &mut self,

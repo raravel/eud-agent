@@ -1368,6 +1368,33 @@ impl SessionStore {
         Ok(state)
     }
 
+    pub(crate) fn append_compiler_event(
+        &self,
+        id: &str,
+        base: &crate::provider_runtime::JobBase,
+        event: crate::task_state::TaskStateEvent,
+    ) -> anyhow::Result<bool> {
+        let _guard = self.lock()?;
+        let mut record = self.load_unlocked(id)?;
+        let state = &mut record.task_state;
+        if record.meta.id != id
+            || record.context_state.instruction_epoch != base.instruction_epoch
+            || state.leaf_id != base.branch
+            || state.projection.revision != base.revision
+            || !state.projection.last_turn.as_ref().is_some_and(|turn| {
+                Some(&turn.request_id) == event.request_id.as_ref()
+                    && Some(&turn.client_turn_id) == event.client_turn_id.as_ref()
+            })
+        {
+            return Ok(false);
+        }
+        state
+            .append_event(base.branch.as_deref(), event)
+            .map_err(anyhow::Error::msg)?;
+        self.save_unlocked(&record)?;
+        Ok(true)
+    }
+
     pub fn set_task_skill_selection(
         &self,
         id: &str,

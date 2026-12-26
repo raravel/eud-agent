@@ -11,6 +11,8 @@ pub(crate) struct MapChecks {
     automatic: Option<Issue>,
     #[serde(default)]
     automatic_passed: bool,
+    #[serde(default)]
+    passed: BTreeSet<String>,
     initial_revision: Option<String>,
     original: BTreeMap<String, Option<String>>,
     passed_before: BTreeSet<String>,
@@ -18,7 +20,7 @@ pub(crate) struct MapChecks {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-enum Issue {
+pub(crate) enum Issue {
     Runtime(String, Option<u64>),
     Unavailable,
     Unsupported,
@@ -57,7 +59,33 @@ impl Issue {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckEvidence {
+    automatic_passed: bool,
+    automatic_issue: Option<Issue>,
+    passed: usize,
+    issues: Vec<(String, Issue)>,
+    omitted: usize,
+}
+
 impl MapChecks {
+    pub(crate) fn evidence(&self) -> CheckEvidence {
+        let issues = self
+            .tests
+            .iter()
+            .take(12)
+            .map(|(name, issue)| (name.chars().take(96).collect(), issue.clone()))
+            .collect::<Vec<_>>();
+        CheckEvidence {
+            automatic_passed: self.automatic_passed,
+            automatic_issue: self.automatic.clone(),
+            passed: self.passed.len(),
+            omitted: self.tests.len() - issues.len(),
+            issues,
+        }
+    }
+
     fn start(root: &Path, initial: &str) -> Self {
         let (scripts, _) = super::project_test_scripts(root, usize::MAX);
         let original = scripts
@@ -72,6 +100,7 @@ impl MapChecks {
     }
 
     fn built(&mut self, runtime: Option<&Value>) {
+        self.passed.clear();
         self.automatic = runtime.map_or(Some(Issue::Unavailable), runtime_issue);
         self.automatic_passed = self.automatic.is_none();
         // A rebuild supersedes old observations, but does not itself verify a failed scenario.
@@ -121,8 +150,10 @@ impl MapChecks {
             Some(Issue::RunnerError)
         };
         if let Some(issue) = issue {
+            self.passed.remove(path);
             self.tests.insert(path.to_owned(), issue);
         } else {
+            self.passed.insert(path.to_owned());
             self.tests.remove(path);
         }
     }

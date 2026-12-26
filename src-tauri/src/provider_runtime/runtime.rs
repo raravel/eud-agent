@@ -62,17 +62,17 @@ impl RuntimeExecutor for ProviderRuntime {
     fn run_structured(
         &mut self,
         request: StructuredJobRequest,
-    ) -> super::AdapterFuture<'_, RunOutcome> {
+    ) -> super::AdapterFuture<'static, RunOutcome> {
+        let dirs = self.dirs.clone();
+        let cwd = self.fallback_cwd.clone();
+        let cancellation = self.cancellation.clone();
         Box::pin(async move {
-            let adapter = match super::production_adapter(
-                &request.binding.to_binding(),
-                &self.dirs,
-                self.fallback_cwd.clone(),
-            ) {
+            let adapter = match super::production_adapter(&request.binding.to_binding(), &dirs, cwd)
+            {
                 Ok(adapter) => adapter,
                 Err(error) => return RunOutcome::Failed(error),
             };
-            StructuredJobExecutor::new(adapter, self.cancellation.clone())
+            StructuredJobExecutor::new(adapter, cancellation)
                 .run(request)
                 .await
         })

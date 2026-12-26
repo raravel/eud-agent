@@ -16,6 +16,7 @@ use std::{
 };
 
 mod build_completion;
+mod state_update;
 mod context;
 #[cfg(test)]
 mod context_tests;
@@ -105,7 +106,7 @@ pub enum EngineEvent {
     Git(ipc::GitTurnEvent),
 }
 
-pub(crate) trait EventSink {
+pub(crate) trait EventSink: Clone + Send + 'static {
     fn emit(&self, event: EngineEvent) -> Result<(), AgentEngineError>;
 }
 
@@ -292,6 +293,7 @@ pub(crate) struct AgentEngine<R: RuntimeExecutor, S: EventSink> {
     current_plan_markdown: Option<String>,
     current_request_id: Option<String>,
     build_check: build_completion::BuildCheck,
+    compiler: state_update::CompilerLane,
     current_client_turn_id: Option<String>,
     current_user_text: String,
     last_answer: String,
@@ -398,6 +400,7 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
             current_plan_markdown: None,
             current_request_id: None,
             build_check: Default::default(),
+            compiler: Default::default(),
             current_client_turn_id: None,
             current_user_text: String::new(),
             last_answer: String::new(),
@@ -807,6 +810,7 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
     /// so the next turn starts a fresh native session. The panel log, candidate
     /// state, and task state are untouched; only the model-side thread restarts.
     pub async fn reset_conversation(&mut self) -> Result<(), AgentEngineError> {
+        self.compiler.invalidate();
         if matches!(self.phase, Phase::PlanReview | Phase::Executing) {
             return Err(AgentEngineError::new(crate::tr!("engine.busy_session")));
         }
@@ -1179,9 +1183,13 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
     }
 
     pub async fn autonomous_resume(&mut self) -> Result<(), AgentEngineError> {
+        self.compiler.invalidate();
         let guard = self.begin_instruction_guard().await;
         let result = self.autonomous_resume_turn().await;
         self.end_instruction_guard(guard).await;
+        if result.is_ok() {
+            self.launch_compiler();
+        }
         result
     }
 
@@ -1303,6 +1311,7 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
         // Messages sent from here on steer this turn, its context assembly
         // included; the inbox closes when the turn is over, or if this future
         // is dropped.
+        self.compiler.invalidate();
         let _turn = self.runtime.steer_inbox().open_turn();
         let guard = self.begin_instruction_guard().await;
         self.last_turn_cancelled = false;
@@ -1342,6 +1351,8 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
         }
         if result.is_err() {
             self.update_active_session().await;
+        } else {
+            self.launch_compiler();
         }
         result
     }
@@ -1630,12 +1641,6 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
             let is_plan = matches!(result, AgentTurnResult::Plan { .. });
             let state_result = result.clone();
             self.handle_turn_result(result)?;
-            self.update_task_state_after_turn(
-                &state_result,
-                &user_text,
-                resolved_mentions.as_deref(),
-            )
-            .await;
             if is_plan {
                 // Plan review waits on the user. A turn that changed nothing
                 // gives its registration back until approval registers again;
@@ -1645,6 +1650,14 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
                 }
             } else {
                 self.commit_boundary(&user_text, &request_id).await;
+            }
+            self.update_task_state_after_turn(
+                &state_result,
+                &user_text,
+                resolved_mentions.as_deref(),
+            )
+            .await;
+            if !is_plan {
                 self.settle_request().await?;
                 self.settle_write_lifecycle()?;
             }
@@ -2335,9 +2348,13 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
         &mut self,
         req: ipc::PlanFeedbackRequest,
     ) -> Result<(), AgentEngineError> {
+        self.compiler.invalidate();
         let guard = self.begin_instruction_guard().await;
         let result = self.plan_feedback_turn(req).await;
         self.end_instruction_guard(guard).await;
+        if result.is_ok() {
+            self.launch_compiler();
+        }
         result
     }
 
@@ -2400,6 +2417,7 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
     }
 
     pub async fn plan_approve(&mut self) -> Result<(), AgentEngineError> {
+        self.compiler.invalidate();
         self.ensure_provider_conversation_ready()?;
         if self.runtime.current_request_id().is_none() || self.current_plan_markdown.is_none() {
             return Err(AgentEngineError::new(
@@ -2422,9 +2440,13 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
     }
 
     pub async fn continue_pending_write(&mut self) -> Result<(), AgentEngineError> {
+        self.compiler.invalidate();
         let guard = self.begin_instruction_guard().await;
         let result = self.continue_pending_write_turn().await;
         self.end_instruction_guard(guard).await;
+        if result.is_ok() {
+            self.launch_compiler();
+        }
         self.end_turn_claims();
         result
     }
@@ -2490,11 +2512,11 @@ Continue the requested change now, run the mandatory build, and stop only after 
         // the next turn's external-edit sweep would file the agent's own work
         // as something the user did outside the app.
         self.commit_boundary(&compiler_user_text, &request_id).await;
+        self.update_task_state_after_turn(&state_result, &compiler_user_text, None)
+            .await;
         self.settle_request().await?;
         self.settle_write_lifecycle()?;
         self.current_request_id = None;
-        self.update_task_state_after_turn(&state_result, &compiler_user_text, None)
-            .await;
         self.update_active_session().await;
         Ok(())
     }
@@ -2659,6 +2681,7 @@ Continue the requested change now, run the mandatory build, and stop only after 
     /// Compact the live provider conversation without changing panel history or
     /// backend-owned plan/review state.
     pub async fn compact(&mut self) -> Result<(), AgentEngineError> {
+        self.compiler.invalidate();
         if !self.thread_active || !self.executor.conversation_state().is_started() {
             return Err(AgentEngineError::new(crate::tr!("engine.compact_nothing")));
         }
@@ -2722,6 +2745,7 @@ Continue the requested change now, run the mandatory build, and stop only after 
     /// selected by a message edit. The active saved session is retained, while
     /// the next chat starts a fresh Codex thread seeded from that prefix.
     pub async fn rewind(&mut self, panel_log: serde_json::Value) -> Result<(), AgentEngineError> {
+        self.compiler.invalidate();
         if matches!(self.phase, Phase::PlanReview | Phase::Executing) {
             return Err(AgentEngineError::new(crate::tr!("engine.busy_session")));
         }
@@ -2784,6 +2808,7 @@ Continue the requested change now, run the mandatory build, and stop only after 
     /// Hydrate this worker's persisted thread and pending review exactly once.
     /// No other session is reset or activated.
     pub async fn hydrate(&mut self) -> Result<crate::session::SessionRecord, AgentEngineError> {
+        self.compiler.invalidate();
         let record = self
             .session_store
             .load(&self.session_id)
@@ -2892,12 +2917,8 @@ Continue the requested change now, run the mandatory build, and stop only after 
         compiler_user_text: &str,
         resolved_mentions: Option<&str>,
     ) {
-        if matches!(result, AgentTurnResult::Cancelled)
-            || (self.worker_origin.is_none()
-                && compiler_user_text != crate::worker::WORKER_CONTINUE_TEXT)
-        {
-            self.compile_task_state_after_turn(result, compiler_user_text, resolved_mentions)
-                .await;
+        if let Err(error) = self.record_turn_facts(result, compiler_user_text, resolved_mentions) {
+            eprintln!("eud-agent: turn evidence unavailable: {error}");
         }
         let request_goal = (compiler_user_text != crate::worker::WORKER_CONTINUE_TEXT)
             .then_some(compiler_user_text);
@@ -2933,298 +2954,6 @@ Continue the requested change now, run the mandatory build, and stop only after 
         if let Err(error) = result {
             eprintln!("eud-agent: project work checkpoint unavailable: {error}");
         }
-    }
-
-    async fn compile_task_state_after_turn(
-        &mut self,
-        result: &AgentTurnResult,
-        compiler_user_text: &str,
-        resolved_mentions: Option<&str>,
-    ) {
-        let Some(request_id) = self.current_request_id.clone() else {
-            return;
-        };
-        let Some(client_turn_id) = self.current_client_turn_id.clone() else {
-            return;
-        };
-        let record = match self.session_store.load(&self.session_id) {
-            Ok(record) => record,
-            Err(error) => {
-                eprintln!("eud-agent: task-state load failed: {error}");
-                return;
-            }
-        };
-        let expected_leaf = record.task_state.leaf_id.clone();
-        if matches!(result, AgentTurnResult::Cancelled) {
-            let event = crate::task_state::TaskStateEvent::new(
-                Some(client_turn_id),
-                Some(request_id),
-                crate::task_state::TaskStateEventKind::TurnCancelled,
-            );
-            if let Err(error) = self.session_store.append_task_event(
-                &self.session_id,
-                expected_leaf.as_deref(),
-                event,
-            ) {
-                eprintln!("eud-agent: cancelled task-state event append failed: {error}");
-            }
-            return;
-        }
-
-        let foreground_result = match result {
-            AgentTurnResult::Answer { text } => text.as_str(),
-            AgentTurnResult::Plan { markdown } => markdown.as_str(),
-            AgentTurnResult::Cancelled
-            | AgentTurnResult::WriteTransition
-            | AgentTurnResult::IterationBoundary { .. } => return,
-        };
-        let workspace_root = self
-            .executor
-            .current_workspace()
-            .map(|workspace| workspace.workspace_root);
-        let artifact_candidates = match workspace_root.as_deref() {
-            Some(root) => match crate::task_state::collect_artifact_candidates(root) {
-                Ok(candidates) => candidates,
-                Err(error) => {
-                    eprintln!("eud-agent: task-state artifact catalog failed: {error}");
-                    Vec::new()
-                }
-            },
-            None => Vec::new(),
-        };
-        let journal_summary = self
-            .journal_store
-            .changeset(&request_id)
-            .ok()
-            .and_then(|changeset| serde_json::to_string(&changeset).ok())
-            .unwrap_or_else(|| "{\"items\":[]}".to_string());
-        let build_evidence = self
-            .runtime
-            .last_build_evidence()
-            .and_then(|evidence| serde_json::to_value(evidence).ok());
-        let approved_plan = self
-            .approved_plan_sha256
-            .as_ref()
-            .and(self.current_plan_markdown.as_deref());
-        let input = crate::task_state::TaskStateCompilerInput {
-            previous_projection: &record.task_state.projection,
-            current_user_text: compiler_user_text,
-            resolved_mentions,
-            request_id: &request_id,
-            client_turn_id: &client_turn_id,
-            approved_plan,
-            foreground_result,
-            journal_summary: &journal_summary,
-            build_evidence: build_evidence.as_ref(),
-            artifact_candidates: &artifact_candidates,
-        };
-        let prompt = match input.prompt() {
-            Ok(prompt) => prompt,
-            Err(error) => {
-                self.record_task_compilation_failure("input_too_large", error);
-                return;
-            }
-        };
-        if workspace_root.is_none() {
-            return;
-        }
-        let compiler_workspace = match crate::provider_runtime::CompilerInputWorkspace::prepare(
-            &self.runtime.data_dirs(),
-        ) {
-            Ok(workspace) => workspace,
-            Err(error) => {
-                self.record_task_compilation_failure("workspace_error", error.to_string());
-                return;
-            }
-        };
-        let base = JobBase {
-            revision: record.task_state.projection.revision,
-            instruction_epoch: record.context_state.instruction_epoch,
-            branch: expected_leaf.clone(),
-        };
-        let structured_request = StructuredJobRequest {
-            identity: self.run_identity(&format!("{request_id}-task-state")),
-            binding: match self.binding_snapshot(true) {
-                Ok(binding) => binding,
-                Err(error) => {
-                    self.record_task_compilation_failure("binding_error", error.to_string());
-                    return;
-                }
-            },
-            kind: StructuredJobKind::TaskStateCompiler,
-            prompt,
-            workspace_root: compiler_workspace.root().to_path_buf(),
-            output_schema: crate::task_state::compiler_output_schema(),
-            base: base.clone(),
-            policy: RunPolicy {
-                active_deadline: Some(TASK_STATE_COMPILER_DEADLINE),
-                shutdown_grace: std::time::Duration::from_secs(2),
-                max_output_bytes: crate::task_state::MAX_SEMANTIC_EVENT_BYTES,
-                max_output_tokens: Some(TASK_STATE_COMPILER_OUTPUT_TOKENS),
-                max_tool_rounds: 0,
-                allow_resume: false,
-            },
-        };
-        let outcome = self.executor.run_structured(structured_request).await;
-        if let Err(error) = compiler_workspace.close() {
-            eprintln!("eud-agent: task-state compiler cleanup failed: {error}");
-            if let Err(error) = self.sink.emit(EngineEvent::Progress(ipc::ProgressEvent {
-                stage: ipc::ProgressStage::TaskStateWarning,
-                detail: Some(crate::tr!("engine.task_state_cleanup_failed")),
-                provider: Some(self.provider_binding.provider),
-                model: Some(self.provider_binding.model.clone()),
-            })) {
-                eprintln!("eud-agent: compiler cleanup warning delivery failed: {error}");
-            }
-        }
-        let output = match outcome {
-            RunOutcome::Structured {
-                value,
-                base: returned_base,
-            } if returned_base == base => value,
-            RunOutcome::Structured { .. } => {
-                self.record_task_compilation_failure(
-                    "stale_base",
-                    "task-state compiler returned a stale base",
-                );
-                return;
-            }
-            RunOutcome::Failed(error) => {
-                let kind = if matches!(
-                    error,
-                    crate::provider_runtime::ProviderRuntimeError::TimedOut
-                ) {
-                    "timeout"
-                } else {
-                    "runtime_error"
-                };
-                self.record_task_compilation_failure(kind, error.to_string());
-                return;
-            }
-            RunOutcome::Cancelled => {
-                self.record_task_compilation_failure("cancelled", "task-state compiler cancelled");
-                return;
-            }
-            RunOutcome::Completed { .. }
-            | RunOutcome::IterationBoundary { .. }
-            | RunOutcome::WriteTransition => {
-                self.record_task_compilation_failure(
-                    "invalid_outcome",
-                    "task-state compiler returned a foreground outcome",
-                );
-                return;
-            }
-        };
-        let latest = match self.session_store.load(&self.session_id) {
-            Ok(latest) => latest,
-            Err(error) => {
-                self.record_task_compilation_failure("reload_failed", error.to_string());
-                return;
-            }
-        };
-        if latest.task_state.projection.revision != base.revision
-            || latest.context_state.instruction_epoch != base.instruction_epoch
-            || latest.task_state.leaf_id != base.branch
-        {
-            self.record_task_compilation_failure(
-                "append_conflict",
-                "task-state base changed while compiler was running",
-            );
-            return;
-        }
-        let output = match serde_json::to_string(&output) {
-            Ok(output) => output,
-            Err(error) => {
-                self.record_task_compilation_failure("invalid_output", error.to_string());
-                return;
-            }
-        };
-        let delta = match crate::task_state::parse_compiler_delta(&output) {
-            Ok(delta) => delta,
-            Err(error) => {
-                self.record_task_compilation_failure("invalid_output", error);
-                return;
-            }
-        };
-        let accepted_journal_entry_ids = HashSet::new();
-        let approved_plan_evidence = match (
-            self.current_plan_markdown.as_deref(),
-            self.approved_plan_sha256.as_deref(),
-        ) {
-            (Some(markdown), Some(sha256)) => Some(crate::task_state::ApprovedPlanEvidence {
-                request_id: &request_id,
-                markdown,
-                sha256,
-            }),
-            _ => None,
-        };
-        let validation = crate::task_state::ProvenanceValidationContext {
-            client_turn_id: &client_turn_id,
-            user_text: compiler_user_text,
-            request_id: &request_id,
-            approved_plan: approved_plan_evidence,
-            workspace_root: workspace_root.as_deref(),
-            accepted_journal_entry_ids: &accepted_journal_entry_ids,
-        };
-        if let Err(error) = crate::task_state::validate_compiler_delta(
-            &record.task_state.projection,
-            &delta,
-            &validation,
-        ) {
-            self.record_task_compilation_failure("provenance_invalid", error);
-            return;
-        }
-        let event = crate::task_state::TaskStateEvent::new(
-            Some(client_turn_id),
-            Some(request_id),
-            crate::task_state::TaskStateEventKind::SemanticDelta { delta },
-        );
-        if let Err(error) =
-            self.session_store
-                .append_task_event(&self.session_id, expected_leaf.as_deref(), event)
-        {
-            self.record_task_compilation_failure("append_conflict", error.to_string());
-        }
-    }
-
-    fn record_task_compilation_failure(&mut self, reason_code: &str, detail: impl Into<String>) {
-        let detail = crate::task_state::bounded_compilation_detail(detail);
-        eprintln!(
-            "eud-agent: task-state compilation failed: session={} request={} client_turn={} reason={reason_code}: {}",
-            self.session_id,
-            self.current_request_id.as_deref().unwrap_or("<none>"),
-            self.current_client_turn_id.as_deref().unwrap_or("<none>"),
-            detail.as_deref().unwrap_or("<no detail>")
-        );
-
-        match self.session_store.load(&self.session_id) {
-            Ok(record) => {
-                let event = crate::task_state::TaskStateEvent::new(
-                    self.current_client_turn_id.clone(),
-                    self.current_request_id.clone(),
-                    crate::task_state::TaskStateEventKind::StateCompilationFailed {
-                        reason_code: reason_code.to_string(),
-                        detail,
-                    },
-                );
-                if let Err(error) = self.session_store.append_task_event(
-                    &self.session_id,
-                    record.task_state.leaf_id.as_deref(),
-                    event,
-                ) {
-                    eprintln!("eud-agent: task-state failure event append failed: {error}");
-                }
-            }
-            Err(error) => {
-                eprintln!("eud-agent: task-state failure event load failed: {error}");
-            }
-        }
-        let _ = self.sink.emit(EngineEvent::Progress(ipc::ProgressEvent {
-            stage: ipc::ProgressStage::TaskStateWarning,
-            detail: Some(crate::tr!("engine.task_state_update_failed").to_string()),
-            provider: Some(self.provider_binding.provider),
-            model: Some(self.provider_binding.model.clone()),
-        }));
     }
 
     fn handle_turn_result(&mut self, result: AgentTurnResult) -> Result<(), AgentEngineError> {
@@ -8216,13 +7945,14 @@ mod tests {
         fn run_structured(
             &mut self,
             request: StructuredJobRequest,
-        ) -> crate::provider_runtime::AdapterFuture<'_, RunOutcome> {
+        ) -> crate::provider_runtime::AdapterFuture<'static, RunOutcome> {
+            let driver = self.clone();
             Box::pin(async move {
                 assert!(
                     request.workspace_root.is_dir(),
                     "compiler input cwd must exist"
                 );
-                let foreground_workspace = self.current_workspace();
+                let foreground_workspace = driver.current_workspace();
                 assert_ne!(
                     foreground_workspace
                         .as_ref()
@@ -8237,11 +7967,13 @@ mod tests {
                         .is_none(),
                     "compiler input cwd must be empty"
                 );
-                self.compiler_workspaces
+                driver
+                    .compiler_workspaces
                     .lock()
                     .expect("compiler workspace lock")
                     .push(request.workspace_root.clone());
-                self.compiler_contracts
+                driver
+                    .compiler_contracts
                     .lock()
                     .expect("compiler contracts lock")
                     .push((
@@ -8249,11 +7981,12 @@ mod tests {
                         request.policy.max_tool_rounds == 0
                             && !request.binding.conversation.is_started(),
                     ));
-                self.compiler_prompts
+                driver
+                    .compiler_prompts
                     .lock()
                     .expect("compiler prompts lock")
                     .push(request.prompt);
-                let compiler_gate = self
+                let compiler_gate = driver
                     .compiler_gate
                     .lock()
                     .expect("compiler gate lock")
@@ -8262,13 +7995,13 @@ mod tests {
                     let _ = entered.send(());
                     release.notified().await;
                 }
-                let delay = *self.compiler_delay.lock().expect("compiler delay lock");
+                let delay = *driver.compiler_delay.lock().expect("compiler delay lock");
                 if delay.is_some() {
                     return RunOutcome::Failed(
                         crate::provider_runtime::ProviderRuntimeError::TimedOut,
                     );
                 }
-                match self
+                match driver
                     .scripted_compilers
                     .lock()
                     .expect("compiler queue lock")
@@ -8447,7 +8180,7 @@ mod tests {
         fn run_structured(
             &mut self,
             _request: StructuredJobRequest,
-        ) -> crate::provider_runtime::AdapterFuture<'_, RunOutcome> {
+        ) -> crate::provider_runtime::AdapterFuture<'static, RunOutcome> {
             Box::pin(async {
                 RunOutcome::Failed(crate::provider_runtime::ProviderRuntimeError::Protocol(
                     "gate runtime has no structured fixture".to_string(),
@@ -9679,6 +9412,20 @@ mod tests {
             .continue_pending_write()
             .await
             .expect("implementation answer must complete without document repair turns");
+        engine.compiler.drain().await;
+        let state = engine
+            .session_store
+            .load(&engine.session_id)
+            .unwrap()
+            .task_state;
+        let facts = state.projection.last_turn.unwrap();
+        assert_eq!(facts.request_id, request_id);
+        assert_eq!(
+            facts.approved_plan_sha256,
+            Some(crate::task_state::sha256_bytes(
+                approved_markdown.as_bytes()
+            ))
+        );
 
         assert_eq!(
             fs::read_to_string(
@@ -9819,13 +9566,205 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn background_compiler_does_not_hold_the_next_turn_or_publish_late_results() {
+        let driver = FakeCodexDriver::scripted([
+            AgentTurnResult::Answer {
+                text: "first".into(),
+            },
+            AgentTurnResult::Answer {
+                text: "second".into(),
+            },
+        ]);
+        driver.script_compilers([Err(AgentEngineError::new("obsolete failure"))]);
+        let (mut entered, release) = driver.gate_compiler();
+        let mut engine = test_engine(driver.clone(), CapturingEventSink::default());
+        tokio::time::timeout(
+            std::time::Duration::from_secs(4),
+            engine.chat(plain_request("remember this constraint")),
+        )
+        .await
+        .expect("foreground must not wait for semantic extraction")
+        .unwrap();
+        entered.recv().await.unwrap();
+        engine
+            .chat(plain_request("현재 진행 상황은?"))
+            .await
+            .unwrap();
+        release.notify_one();
+        engine.compiler.drain().await;
+        assert_eq!(engine.last_answer, "second");
+        assert_eq!(driver.compiler_prompts().len(), 1);
+        let record = engine.session_store.load(&engine.session_id).unwrap();
+        assert!(!record.task_state.compilation_stale);
+    }
+
+    #[tokio::test]
+    async fn background_compiler_discard_on_cancel_rewind_or_reopen() {
+        for action in ["cancel", "rewind", "epoch", "reopen"] {
+            let (mut engine, driver, cancel) = generation_engine(
+                test_session,
+                vec![AgentTurnResult::Answer {
+                    text: "ready".into(),
+                }],
+            );
+            let (mut entered, release) = driver.gate_compiler();
+            driver.script_compilers([Err(AgentEngineError::new("must not be committed"))]);
+            engine
+                .chat(plain_request("remember the new goal"))
+                .await
+                .unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(3), entered.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let before = engine
+                .session_store
+                .load(&engine.session_id)
+                .unwrap()
+                .task_state;
+            assert!(before.projection.last_turn.is_some());
+            match action {
+                "cancel" => {
+                    cancel.send_modify(|generation| *generation += 1);
+                }
+                "rewind" => engine.rewind(serde_json::json!([])).await.unwrap(),
+                "epoch" => {
+                    let mut record = engine.session_store.load(&engine.session_id).unwrap();
+                    record.context_state.instruction_epoch += 1;
+                    engine.session_store.save(&record).unwrap();
+                }
+                _ => {
+                    engine.hydrate().await.unwrap();
+                }
+            }
+            release.notify_one();
+            engine.compiler.drain().await;
+            tokio::task::yield_now().await;
+            let after = engine
+                .session_store
+                .load(&engine.session_id)
+                .unwrap()
+                .task_state;
+            assert!(!after.compilation_stale);
+            assert_eq!(after.events.len(), before.events.len());
+            assert_eq!(after.projection.last_turn.is_none(), action == "rewind");
+            assert!(!driver.compiler_workspaces()[0].exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn background_compiler_only_updates_its_original_session() {
+        let (mut first, driver, _cancel) = generation_engine(
+            test_session,
+            vec![AgentTurnResult::Answer {
+                text: "first".into(),
+            }],
+        );
+        let (mut entered, release) = driver.gate_compiler();
+        driver.script_compilers([Ok(Some(json!({"operations":[{"op":"upsert","entity":{
+            "entityType":"constraint","fact":{"id":null,"text":"마린 체력 80 유지","status":"active",
+            "provenance":[{"kind":"user_turn","exactQuote":"마린 체력 80 유지"}]}
+        }}]}).to_string()))]);
+        first
+            .chat(plain_request("현재 진행 상황은? 마린 체력 80 유지"))
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3), entered.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let store = first.session_store.clone();
+        let mut other = AgentEngine::new(
+            FakeCodexDriver::scripted([AgentTurnResult::Answer {
+                text: "second".into(),
+            }]),
+            CapturingEventSink::default(),
+            AgentEngineConfig::for_tests("[project state]\nproject=Sample", None, Vec::new()),
+            test_tool_runtime(),
+            store.clone(),
+            attachment_store_at(&unique_temp_dir("switch-attachments")),
+            test_session(&store),
+            first.cancellation.clone(),
+        );
+        other.hydrate().await.unwrap();
+        other.chat(plain_request("현재 상태는?")).await.unwrap();
+        other.compiler.drain().await;
+        let before = store.load(&other.session_id).unwrap().task_state;
+        release.notify_one();
+        first.compiler.drain().await;
+        let original = store.load(&first.session_id).unwrap().task_state;
+        assert_eq!(original.projection.constraints.len(), 1);
+        assert_eq!(original.projection.constraints[0].text, "마린 체력 80 유지");
+        assert_eq!(store.load(&other.session_id).unwrap().task_state, before);
+        assert_eq!(driver.compiler_prompts().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn background_compiler_preserves_verified_facts_and_rejects_invented_quote() {
+        let (mut engine, driver, _cancel) = generation_engine(
+            test_session,
+            vec![AgentTurnResult::Answer {
+                text: "large response".repeat(6000),
+            }],
+        );
+        let runtime = engine.runtime.clone();
+        driver.before_next_foreground(move || {
+            let request = runtime.current_request_id().unwrap();
+            record_file_write_in_memory(runtime.journal(), &request, "edit", 1, "src/main.eps");
+            record_fixture_deployment(
+                &runtime,
+                true,
+                Some(crate::native_build::MapDeployment::Failed),
+            );
+            runtime.record_map_check(&request, Some(&serde_json::json!({"status":"ok"})));
+        });
+        driver.script_compilers([Ok(Some(
+            serde_json::json!({"operations":[{"op":"upsert","entity":{
+                "entityType":"goal","fact":{"id":null,"text":"fake","status":"active",
+                "provenance":[{"kind":"user_turn","exactQuote":"invented requirement"}]}
+            }}]})
+            .to_string(),
+        ))]);
+        engine
+            .chat(plain_request("현재 진행 상황은? 마린 체력은 80으로 유지해"))
+            .await
+            .unwrap();
+        engine.compiler.drain().await;
+        let prompts = driver.compiler_prompts();
+        assert_eq!(prompts.len(), 1);
+        assert!(!prompts[0].contains("large response"));
+        assert!(!prompts[0].contains("journalSummary"));
+        let mut state = engine
+            .session_store
+            .load(&engine.session_id)
+            .unwrap()
+            .task_state;
+        state.rebuild_projection().unwrap();
+        assert!(state.compilation_stale);
+        assert!(state.projection.goals.is_empty());
+        assert!(state.events.iter().any(|event| matches!(&event.kind, crate::task_state::TaskStateEventKind::StateCompilationFailed { reason_code, .. } if reason_code == "provenance_invalid")));
+        let facts = state.projection.last_turn.unwrap();
+        assert!(facts
+            .changed_files
+            .iter()
+            .any(|name| name == "src/main.eps"));
+        assert!(facts.build_current);
+        assert_eq!(
+            facts.build.unwrap().deployment,
+            Some(crate::native_build::MapDeployment::Failed)
+        );
+        assert_eq!(
+            serde_json::to_value(facts.checks).unwrap()["automaticPassed"],
+            true
+        );
+    }
+
+    #[tokio::test]
     async fn compiler_cleanup_failure_preserves_valid_state() {
         let driver = FakeCodexDriver::scripted([AgentTurnResult::Answer {
             text: "Foreground answer.".into(),
         }]);
-        driver.script_compilers([Ok(Some(
-            json!({"baseRevision": 0, "operations": []}).to_string(),
-        ))]);
+        driver.script_compilers([Ok(Some(json!({"operations": []}).to_string()))]);
         let (mut entered, release) = driver.gate_compiler();
         let handle = driver.clone();
         let mut engine = test_engine(driver, CapturingEventSink::default());
@@ -9849,6 +9788,7 @@ mod tests {
         });
         let (result, root) = tokio::join!(chat, obstruct_cleanup);
         result.unwrap();
+        engine.compiler.drain().await;
         let state = engine
             .session_store
             .load(&engine.session_id)
@@ -9869,20 +9809,18 @@ mod tests {
             .map(|index| format!("enemy-{index}"))
             .collect::<Vec<_>>();
         let delta = json!({
-            "baseRevision": 0,
             "operations": [{
                 "op": "upsert",
                 "entity": {
                     "entityType": "target_set",
                     "targetSet": {
-                        "id": "enemy-roster",
+                        "id": null,
                         "status": "active",
                         "name": "All enemies",
                         "expectedCount": 10,
                         "members": members,
                         "provenance": [{
                             "kind": "user_turn",
-                            "clientTurnId": turn_id,
                             "exactQuote": "all ten enemies"
                         }]
                     }
@@ -9912,6 +9850,7 @@ mod tests {
             .await
             .unwrap();
 
+        engine.compiler.drain().await;
         let record = engine.session_store.load(&engine.session_id).unwrap();
         assert_eq!(record.task_state.projection.target_sets.len(), 1);
         assert_eq!(
@@ -9943,18 +9882,16 @@ mod tests {
         }]);
         driver.script_compilers([Ok(Some(
             json!({
-                "baseRevision": 0,
                 "operations": [{
                     "op": "upsert",
                     "entity": {
                         "entityType": "goal",
                         "fact": {
-                            "id": "compiler-goal",
+                            "id": null,
                             "status": "active",
                             "text": "stale compiler result",
                             "provenance": [{
                                 "kind": "user_turn",
-                                "clientTurnId": foreground_turn_id,
                                 "exactQuote": "foreground goal"
                             }]
                         }
@@ -9973,14 +9910,15 @@ mod tests {
                 .recv()
                 .await
                 .expect("compiler should reach the execution gate");
+            let state = sessions.load(&session_id).unwrap().task_state;
             sessions
                 .append_task_event(
                     &session_id,
-                    None,
+                    state.leaf_id.as_deref(),
                     task_goal_event(
                         concurrent_turn_id,
                         "req-concurrent",
-                        0,
+                        state.projection.revision,
                         "concurrent-goal",
                         "newer branch goal",
                     ),
@@ -10002,6 +9940,7 @@ mod tests {
         let (chat_result, ()) = tokio::join!(chat, concurrent_update);
         chat_result.expect("foreground answer should remain successful");
 
+        engine.compiler.drain().await;
         let record = engine
             .session_store
             .load(&engine.session_id)
@@ -10017,15 +9956,9 @@ mod tests {
             .projection
             .goals
             .iter()
-            .any(|goal| goal.id == "compiler-goal"));
-        assert!(record.task_state.events.iter().any(|event| matches!(
-            &event.kind,
-            crate::task_state::TaskStateEventKind::StateCompilationFailed {
-                reason_code,
-                detail,
-            } if reason_code == "append_conflict"
-                && detail.as_deref() == Some("task-state base changed while compiler was running")
-        )));
+            .any(|goal| goal.text == "stale compiler result"));
+        assert!(!record.task_state.compilation_stale);
+        assert_eq!(record.task_state.events.len(), 2);
     }
 
     #[tokio::test]
@@ -10051,12 +9984,15 @@ mod tests {
             .await
             .unwrap();
 
+        engine.compiler.drain().await;
         let record = engine.session_store.load(&engine.session_id).unwrap();
-        let expected_projection = crate::task_state::ActiveTaskProjection {
-            revision: 1,
-            ..Default::default()
-        };
-        assert_eq!(record.task_state.projection, expected_projection);
+        let projection = &record.task_state.projection;
+        assert_eq!(projection.revision, 2);
+        assert!(projection.goals.is_empty());
+        assert_eq!(
+            projection.last_turn.as_ref().unwrap().client_turn_id,
+            "22222222-2222-4222-8222-222222222222"
+        );
         assert!(record.task_state.compilation_stale);
         assert!(sink_handle.events().iter().any(|event| matches!(
             event,
@@ -10094,6 +10030,7 @@ mod tests {
             .await
             .unwrap();
 
+        engine.compiler.drain().await;
         let record = engine.session_store.load(&engine.session_id).unwrap();
         let failure = record
             .task_state
@@ -10119,9 +10056,7 @@ mod tests {
         let driver = FakeCodexDriver::scripted([AgentTurnResult::Answer {
             text: "Foreground answer.".to_string(),
         }]);
-        driver.script_compilers([Ok(Some(
-            json!({"baseRevision": 0, "operations": []}).to_string(),
-        ))]);
+        driver.script_compilers([Ok(Some(json!({"operations": []}).to_string()))]);
         driver.delay_compiler(std::time::Duration::from_millis(100));
         let sink = CapturingEventSink::default();
         let mut engine = test_engine(driver, sink);
@@ -10138,6 +10073,7 @@ mod tests {
             })
             .await
             .unwrap();
+        engine.compiler.drain().await;
         let record = engine.session_store.load(&engine.session_id).unwrap();
         assert!(record.task_state.events.iter().any(|event| matches!(
             &event.kind,
@@ -10147,7 +10083,7 @@ mod tests {
             } if reason_code == "timeout"
                 && detail.as_deref().is_some_and(|value| value.contains("timed out"))
         )));
-        assert_eq!(record.task_state.projection.revision, 1);
+        assert_eq!(record.task_state.projection.revision, 2);
     }
 
     #[tokio::test]
@@ -10246,12 +10182,24 @@ mod tests {
             })
             .await
             .unwrap();
+        engine.compiler.drain().await;
+        let state = engine
+            .session_store
+            .load(&engine.session_id)
+            .unwrap()
+            .task_state;
         engine
             .session_store
             .append_task_event(
                 &engine.session_id,
-                None,
-                task_goal_event(first_turn, "req-state", 0, "stable-goal", "stable goal"),
+                state.leaf_id.as_deref(),
+                task_goal_event(
+                    first_turn,
+                    "req-state",
+                    state.projection.revision,
+                    "stable-goal",
+                    "stable goal",
+                ),
             )
             .unwrap();
         let mut saved = engine.session_store.load(&engine.session_id).unwrap();
@@ -10287,7 +10235,8 @@ mod tests {
         assert!(prompts[1].contains("[prior conversation]"));
         assert!(prompts[1].contains("stable-goal"));
         let loaded = engine.session_store.load(&engine.session_id).unwrap();
-        assert_eq!(loaded.task_state.events.len(), 1);
+        assert_eq!(loaded.task_state.projection.goals.len(), 1);
+        assert_eq!(loaded.task_state.projection.goals[0].id, "stable-goal");
         assert_eq!(loaded.panel_log["log"][0]["text"], "stable goal");
         assert_ne!(loaded.context_state.static_prompt_fingerprint, "outdated");
     }
@@ -10355,8 +10304,17 @@ mod tests {
         assert!(!prompt.contains("abandoned-goal"));
         assert!(prompt.contains("[first principles]"));
         let loaded = engine.session_store.load(&engine.session_id).unwrap();
-        assert_eq!(loaded.task_state.events.len(), 2);
+        assert_eq!(loaded.task_state.projection.goals.len(), 1);
         assert_eq!(loaded.task_state.projection.goals[0].id, "first-goal");
+        assert_eq!(
+            loaded
+                .task_state
+                .projection
+                .last_turn
+                .unwrap()
+                .client_turn_id,
+            "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        );
     }
 
     #[tokio::test]
