@@ -2,6 +2,8 @@
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
     "resources": {
+      "resources/dictation": "dictation",
+      "dictation-LICENSE.txt": "dictation/LICENSE.txt",
       "resources/eud-editor-compat": "native/eud-editor-compat",
       "../vendor/ffmpeg/manifest.json": "vendor/ffmpeg/manifest.json",
       "../vendor/ffmpeg/LICENSE.txt": "vendor/ffmpeg/LICENSE.txt",

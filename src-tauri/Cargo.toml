@@ -13,6 +13,7 @@ name = "eud_agent_lib"
 crate-type = ["rlib"]
 
 [build-dependencies]
+cc = "1"
 tauri-build = { version = "2", features = [] }
 # build.rs checks the pinned ONNX Runtime package (src/ort_pin.rs).
 sha2 = "0.10"

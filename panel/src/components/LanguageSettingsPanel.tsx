@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { Label } from "@/components/ui/label";
+import { DictationSettings } from "./DictationSettings";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import {
   loadUiLanguage,
@@ -99,6 +100,7 @@ export function LanguageSettingsPanel({
         })}
       </RadioGroup>
       <p className="mt-3 text-xs text-muted-foreground">{t("settings.language.agentNote")}</p>
+      <DictationSettings />
       {error && (
         <p role="alert" className="mt-3 text-sm text-destructive">
           {t("settings.language.saveFailed", { error })}

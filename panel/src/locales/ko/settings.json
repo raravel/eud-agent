@@ -1,4 +1,21 @@
 {
+  "dictation": {
+    "title": "마이크 받아쓰기",
+    "mode": "단축키 동작",
+    "toggle": "한 번 더 눌러 종료",
+    "hold": "누르고 있는 동안 녹음",
+    "language": "인식 언어",
+    "shortcut": "단축키",
+    "press": "Ctrl + 영문 키 입력 (Shift 선택 가능)",
+    "cancel": "받아쓰기 취소",
+    "finish": "녹음 완료",
+    "starting": "마이크 준비 중",
+    "processing": "받아쓰는 중",
+    "queued": "받아쓰기 후 전송 예정",
+    "empty": "음성이 감지되지 않았어요. 다시 녹음해 주세요.",
+    "mic": "마이크를 열 수 없어요. 장치와 마이크 권한을 확인해 주세요.",
+    "failed": "음성을 변환하지 못했어요. 잠시 후 다시 시도해 주세요."
+  },
   "category": {
     "language": "언어",
     "project": "프로젝트",

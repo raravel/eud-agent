@@ -1500,6 +1500,7 @@ dependencies = [
  "anyhow",
  "axum",
  "base64 0.22.1",
+ "cc",
  "dunce",
  "encoding_rs",
  "fastembed",

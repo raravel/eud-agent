@@ -13,6 +13,7 @@ pub mod antigravity_auth;
 pub mod antigravity_client;
 pub mod attachment;
 pub mod audio;
+mod dictation;
 pub mod autonomous;
 pub mod blank_project;
 pub mod bootstrap;
@@ -553,6 +554,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            dictation::transcribe_dictation,
             i18n::ui_language_get,
             i18n::ui_language_set,
             engine::session_model_settings,

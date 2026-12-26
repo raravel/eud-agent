@@ -1,3 +1,5 @@
+mod dictation_bundle;
+
 fn main() {
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
     // Re-supply the isom_capi.lib static-archive link directive that rustc dedups
@@ -71,6 +73,9 @@ fn main() {
     // (`src/ort_runtime.rs`); stage it as a resource before tauri-build checks
     // the resources exist.
     onnxruntime::stage(std::path::Path::new(&manifest_dir));
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        dictation_bundle::stage(std::path::Path::new(&manifest_dir));
+    }
     let mut windows = tauri_build::WindowsAttributes::new();
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         // The linker embeds the manifest (above).
@@ -201,7 +206,7 @@ mod onnxruntime {
 
     /// The build host's own `curl`/`tar` (both ship with Windows 10+ and
     /// macOS), never whatever another toolchain put first on PATH.
-    fn host_tool(name: &str) -> PathBuf {
+    pub(super) fn host_tool(name: &str) -> PathBuf {
         if cfg!(windows) {
             let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
             PathBuf::from(root)
@@ -212,7 +217,7 @@ mod onnxruntime {
         }
     }
 
-    fn run(command: &mut Command) {
+    pub(super) fn run(command: &mut Command) {
         let status = command
             .status()
             .unwrap_or_else(|error| panic!("cannot run {command:?}: {error}"));

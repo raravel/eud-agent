@@ -87,6 +87,7 @@ crates/isom/target/
 
 # Official ONNX Runtime DLL staged by src-tauri/build.rs (src-tauri/src/ort_pin.rs)
 /src-tauri/resources/onnxruntime/
+/src-tauri/resources/dictation/
 
 # Local data and tooling
 /ci/

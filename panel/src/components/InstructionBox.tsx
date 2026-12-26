@@ -16,6 +16,7 @@
  */
 import { EditSketch, SketchButton } from "@/sketch/SketchButton";
 import { useTranslation } from "react-i18next";
+import { DictationButton } from "./DictationButton";
 import {
   useEffect,
   useRef,
@@ -693,6 +694,8 @@ export function InstructionBox({
               onReload={onModelSettingsReload}
             />
           </PromptInputTools>
+            <DictationButton key={JSON.stringify([projectIdentity, scopeIdentity, draft])}
+              input={textareaRef} change={setInstruction} disabled={ragLoading || actionBusy} />
           <PromptInputSubmit
             aria-label={steering ? t("chat.input.steerLabel") : t("chat.input.run")}
             disabled={!canSend || staging || hasStaleMention}

@@ -1,5 +1,6 @@
 import { EditSketch, SketchButton } from "@/sketch/SketchButton";
 import { useTranslation } from "react-i18next";
+import { DictationButton } from "@/components/DictationButton";
 import {
   useEffect,
   useMemo,
@@ -700,6 +701,8 @@ export function MapPromptInput({
               onReload={onModelSettingsReload}
             />
           </PromptInputTools>
+          <DictationButton key={JSON.stringify([draftScope, draft])}
+            input={textarea} change={setText} disabled={actionBusy} />
           <PromptInputSubmit
             className="ml-auto"
             aria-label={live ? t("map.prompt.sendToAi") : t("map.prompt.send")}

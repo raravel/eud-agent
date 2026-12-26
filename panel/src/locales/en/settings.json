@@ -1,4 +1,21 @@
 {
+  "dictation": {
+    "title": "Voice dictation",
+    "mode": "Shortcut behavior",
+    "toggle": "Press again to stop",
+    "hold": "Hold to record",
+    "language": "Dictation language",
+    "shortcut": "Shortcut",
+    "press": "Press Ctrl + a letter (Shift optional)",
+    "cancel": "Cancel dictation",
+    "finish": "Finish recording",
+    "starting": "Starting microphone",
+    "processing": "Transcribing",
+    "queued": "Sending after transcription",
+    "empty": "No speech detected. Try recording again.",
+    "mic": "Cannot open the microphone. Check your device and microphone permissions.",
+    "failed": "Transcription failed. Try again shortly."
+  },
   "category": {
     "language": "Language",
     "project": "Project",
