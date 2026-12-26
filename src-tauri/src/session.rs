@@ -1285,7 +1285,6 @@ impl SessionStore {
         &self,
         id: &str,
         static_baseline: &str,
-        memory: Option<&str>,
         wiki: Option<&str>,
     ) -> anyhow::Result<crate::context_state::SessionContextState> {
         let _guard = self.lock()?;
@@ -1296,7 +1295,6 @@ impl SessionStore {
                 record.context_state.adopt_legacy_thread(
                     static_baseline,
                     key,
-                    memory,
                     wiki,
                     record.task_state.projection.revision,
                 );

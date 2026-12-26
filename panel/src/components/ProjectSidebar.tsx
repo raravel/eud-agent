@@ -1,10 +1,9 @@
 import i18n from "@/lib/i18n";
 import { useTranslation } from "react-i18next";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Database, FileText, FolderTree, History, Library, Music, RefreshCw } from "lucide-react";
+import { Database, FolderTree, History, Library, Music, RefreshCw } from "lucide-react";
 
 import { DatWikiNav } from "@/components/DatWikiNav";
-import { MemoryView } from "@/components/MemoryView";
 import { RagView } from "@/components/RagView";
 import { SoundNav } from "@/components/SoundNav";
 import { WorkspaceFileTree } from "@/components/WorkspaceFileTree";
@@ -21,9 +20,8 @@ import type {
 } from "@/lib/ipc";
 import type { FileLineTarget } from "@/lib/projectFiles";
 import { cn } from "@/lib/utils";
-import type { MemoryViewState } from "@/state/store";
 
-export type ProjectPanelTab = "wiki" | "memory" | "workspace" | "rag" | "sound" | "history";
+export type ProjectPanelTab = "wiki" | "workspace" | "rag" | "sound" | "history";
 
 export interface ProjectSidebarProps {
   open: boolean;
@@ -38,7 +36,6 @@ export interface ProjectSidebarProps {
   sounds: SoundPanelList | null;
   soundsLoading: boolean;
   soundsError: string | null;
-  memory: MemoryViewState | null;
   workspace: WorkspaceListResponse | null;
   workspaceSelectedPath: string | null;
   workspaceLoading: boolean;
@@ -49,9 +46,6 @@ export interface ProjectSidebarProps {
   onDatWikiOpen(table: string, objectId: number): void;
   onSoundsRefresh(): void;
   onSoundOpen(mpqPath: string): void;
-  onMemoryTabSelected(file: MemoryViewState["activeTab"]): void;
-  onMemoryEdited(file: MemoryViewState["activeTab"], content: string): void;
-  onMemorySave(payload: { file: MemoryViewState["activeTab"]; content: string }): void;
   onWorkspaceSelect(file: WorkspaceFileEntry, target?: FileLineTarget): void;
   onWorkspaceSearch(query: string): Promise<WorkspaceSearchResponse>;
   onWorkspaceRefresh(): void;
@@ -80,7 +74,6 @@ const tabs = (): ReadonlyArray<{ id: ProjectPanelTab; label: string; icon: typeo
   { id: "workspace", label: i18n.t("workspace.sidebar.files"), icon: FolderTree },
   { id: "wiki", label: i18n.t("workspace.sidebar.datWiki"), icon: Database },
   { id: "sound", label: i18n.t("workspace.sidebar.sounds"), icon: Music },
-  { id: "memory", label: i18n.t("workspace.sidebar.memory"), icon: FileText },
   { id: "rag", label: i18n.t("workspace.sidebar.references"), icon: Library },
   { id: "history", label: i18n.t("workspace.git.title"), icon: History },
 ];
@@ -96,7 +89,6 @@ export function ProjectSidebar({
   sounds,
   soundsLoading,
   soundsError,
-  memory,
   workspace,
   workspaceSelectedPath,
   workspaceLoading,
@@ -107,9 +99,6 @@ export function ProjectSidebar({
   onDatWikiOpen,
   onSoundsRefresh,
   onSoundOpen,
-  onMemoryTabSelected,
-  onMemoryEdited,
-  onMemorySave,
   onWorkspaceSelect,
   onWorkspaceSearch,
   onWorkspaceRefresh,
@@ -197,21 +186,6 @@ export function ProjectSidebar({
             onRefresh={onSoundsRefresh}
             onOpen={onSoundOpen}
           />
-        )}
-        {activeTab === "memory" && memory && (
-          <MemoryView
-            memory={memory}
-            embedded
-            onClose={onClose}
-            onTabSelected={onMemoryTabSelected}
-            onEdited={onMemoryEdited}
-            onSave={onMemorySave}
-          />
-        )}
-        {activeTab === "memory" && !memory && (
-          <div className="flex flex-1 items-center justify-center gap-2 p-4 text-xs text-muted-foreground">
-            <Spinner className="size-4" /> {t("workspace.sidebar.openingMemory")}
-          </div>
         )}
         {activeTab === "rag" && (
           <RagView onSearch={onRagSearch} onOpen={onRagOpen} activeId={activeRagId} />

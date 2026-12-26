@@ -46,30 +46,17 @@
     "reverting": "Reverting",
     "revertingEllipsis": "Reverting…"
   },
-  "memory": {
-    "resources": "Resources",
-    "structure": "Structure",
-    "conventions": "Conventions",
-    "lessons": "Lessons",
-    "title": "Project memory",
-    "save": "Save",
-    "close": "Close",
-    "files": "Memory files",
-    "openingEditor": "Opening editor…"
-  },
   "editor": {
     "readOnly": "This file is read-only. Ask the agent to make changes."
   },
   "sidebar": {
     "files": "Files",
     "datWiki": "DAT Wiki",
-    "memory": "Memory",
     "references": "References",
     "history": "History",
     "tools": "Project tools",
     "project": "Project",
     "noProject": "No project",
-    "openingMemory": "Opening memory…",
     "openingWorkspace": "Opening workspace…",
     "retry": "Try again",
     "resize": "Resize project sidebar",

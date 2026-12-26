@@ -2573,7 +2573,8 @@ mod tests {
         let quoted_project = format!("'{source_project}'");
         let memory = ProjectMemory::new(dirs.memory_dir(), &quoted_project);
         assert!(memory.write("conventions", "스위치 21은 보스 단계 전용").ok);
-        memory.update_list_hash("legacy source list").unwrap();
+        let legacy_meta = r#"{"list_hash":"preserved"}"#;
+        fs::write(memory.store_dir().unwrap().join("meta.json"), legacy_meta).unwrap();
         let wiki_dir = memory.store_dir().unwrap().join("wiki");
         fs::write(memory.store_dir().unwrap().join("lessons.md"), [0xff, 0xfe]).unwrap();
         fs::create_dir_all(&wiki_dir).unwrap();
@@ -2735,7 +2736,10 @@ mod tests {
             imported_memory.read("conventions"),
             memory.read("conventions")
         );
-        assert!(imported_memory.is_stale("native source list"));
+        assert_eq!(
+            fs::read_to_string(imported_memory.store_dir().unwrap().join("meta.json")).unwrap(),
+            legacy_meta
+        );
         let imported_wiki =
             crate::wiki::WikiStore::load(imported_memory.store_dir().map(|dir| dir.join("wiki")));
         assert_eq!(

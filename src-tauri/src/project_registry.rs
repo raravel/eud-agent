@@ -560,15 +560,6 @@ impl HandleProviders {
     }
 }
 
-impl crate::engine::MemoryProvider for HandleProviders {
-    fn render_section(&self) -> String {
-        self.live()
-            .and_then(|handle| handle.memory().ok())
-            .unwrap_or_else(crate::memory::ProjectMemory::disabled)
-            .render_section(None)
-    }
-}
-
 impl crate::engine::WikiProvider for HandleProviders {
     fn render_section(&self, query: &str) -> Option<String> {
         self.wiki_store().render_section(query)
@@ -719,7 +710,7 @@ mod tests {
     #[test]
     fn prompt_sections_of_a_handle_read_only_its_own_project() {
         use crate::engine::{
-            MemoryProvider, ProjectMapProvider, ProjectStateProvider, WikiProvider,
+            ProjectMapProvider, ProjectStateProvider, WikiProvider,
         };
         let (base, registry) = registry("registry-prompts", 2);
         create_project(&base.join("a"), "Alpha");
@@ -730,7 +721,6 @@ mod tests {
             (&a, "ALPHA-MEMORY", "src/alpha_only.eps"),
             (&b, "BETA-MEMORY", "src/beta_only.eps"),
         ] {
-            assert!(handle.memory().unwrap().write("resources", marker).ok);
             handle.native().unwrap().create_source(source, "").unwrap();
             let mut wiki = crate::wiki::WikiStore::load(
                 handle
@@ -757,13 +747,10 @@ mod tests {
         registry.dirs().save_config(&config).unwrap();
 
         let providers = HandleProviders::new(&a);
-        let memory = MemoryProvider::render_section(&providers);
         let state = ProjectStateProvider::render_section(&providers);
         let map = ProjectMapProvider::render_section(&providers).unwrap();
         let wiki = WikiProvider::render_section(&providers, "HP").unwrap_or_default();
 
-        assert!(memory.contains("ALPHA-MEMORY"), "{memory}");
-        assert!(!memory.contains("BETA-MEMORY"), "{memory}");
         assert!(state.contains("project=Alpha"), "{state}");
         assert!(!state.contains("Beta"), "{state}");
         assert!(map.contains("alpha_only.eps"), "{map}");
@@ -775,16 +762,14 @@ mod tests {
     /// A closed project's providers render nothing of it.
     #[test]
     fn a_closed_projects_prompt_sections_read_nothing() {
-        use crate::engine::{MemoryProvider, ProjectMapProvider, ProjectStateProvider};
+        use crate::engine::{ProjectMapProvider, ProjectStateProvider};
         let (base, registry) = registry("registry-closed-prompts", 1);
         create_project(&base.join("a"), "Alpha");
         let a = registry.open(&base.join("a")).unwrap();
-        assert!(a.memory().unwrap().write("resources", "ALPHA-MEMORY").ok);
         let providers = HandleProviders::new(&a);
 
         registry.close(a.id());
 
-        assert!(!MemoryProvider::render_section(&providers).contains("ALPHA-MEMORY"));
         assert!(!ProjectStateProvider::render_section(&providers).contains("project=Alpha"));
         assert!(ProjectMapProvider::render_section(&providers).is_none());
         std::fs::remove_dir_all(base).ok();

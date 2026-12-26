@@ -200,15 +200,6 @@ export type Diagnostic =
     };
 
 
-/** Project-memory markdown files editable in the panel memory view. */
-export const MEMORY_FILES = [
-  "resources",
-  "structure",
-  "conventions",
-  "lessons",
-] as const;
-export type MemoryFile = (typeof MEMORY_FILES)[number];
-
 
 // ---- core -> panel messages -------------------------------------------
 /**
@@ -752,19 +743,6 @@ export interface ListMessage {
   error?: string;
 }
 
-/** `memory {project, files}` - project memory snapshot. */
-export interface MemoryMessage {
-  type: "memory";
-  project: string;
-  files: Record<MemoryFile, string>;
-}
-
-/** `memory_saved {file}` - acknowledgement for a saved memory file. */
-export interface MemorySavedMessage {
-  type: "memory_saved";
-  file: MemoryFile;
-}
-
 /** Dat-edit wiki table family (the on-disk `table` field). */
 export const WIKI_TABLES = ["dat", "xdat", "tbl", "req", "btn"] as const;
 export type WikiTable = (typeof WIKI_TABLES)[number];
@@ -1032,8 +1010,6 @@ export type ServerMessage =
   | AutonomousRunMessage
   | StatusMessage
   | ListMessage
-  | MemoryMessage
-  | MemorySavedMessage
   | WikiMessage
   | E2ImportEventMessage
   | SetupMessage;
@@ -1055,8 +1031,6 @@ export const SERVER_MESSAGE_TYPES = [
   "autonomous_run",
   "status",
   "list",
-  "memory",
-  "memory_saved",
   "wiki",
   "e2_import",
   "setup",
@@ -1137,18 +1111,6 @@ export interface StatusRequest {
 /** `list {}` - request the project file tree. */
 export interface ListRequest {
   type: "list";
-}
-
-/** `memory_get {}` - request the project memory snapshot. */
-export interface MemoryGetMessage {
-  type: "memory_get";
-}
-
-/** `memory_save {file, content}` - save one project memory markdown file. */
-export interface MemorySaveMessage {
-  type: "memory_save";
-  file: MemoryFile;
-  content: string;
 }
 
 /** `setup_status {}` - request the first-run manifest-check snapshot. */
@@ -1232,8 +1194,6 @@ export type ClientMessage =
   | ConversationRewindMessage
   | StatusRequest
   | ListRequest
-  | MemoryGetMessage
-  | MemorySaveMessage
   | SetupStatusRequest
   | SetupPickProjectPathMessage
   | SetupCreateProjectMessage
@@ -1260,8 +1220,6 @@ export const CLIENT_MESSAGE_TYPES = [
   "conversation_rewind",
   "status",
   "list",
-  "memory_get",
-  "memory_save",
   "setup_status",
   "setup_pick_project_path",
   "setup_create_project",
@@ -1305,18 +1263,6 @@ export function isHarnessImportIssue(value: unknown): value is HarnessImportIssu
     value.path.trim() !== "" &&
     typeof value.reason === "string" &&
     value.reason.trim() !== ""
-  );
-}
-
-function isMemoryFile(value: unknown): value is MemoryFile {
-  return typeof value === "string" && MEMORY_FILES.includes(value as MemoryFile);
-}
-
-
-function isMemoryFiles(value: unknown): value is Record<MemoryFile, string> {
-  return (
-    isObject(value) &&
-    MEMORY_FILES.every((file) => typeof value[file] === "string")
   );
 }
 
@@ -1721,27 +1667,6 @@ export function isListMessage(value: unknown): value is ListMessage {
   );
 }
 
-/** True if `value` is a `memory` message. */
-export function isMemoryMessage(value: unknown): value is MemoryMessage {
-  return (
-    isObject(value) &&
-    value.type === "memory" &&
-    typeof value.project === "string" &&
-    isMemoryFiles(value.files)
-  );
-}
-
-/** True if `value` is a `memory_saved` message. */
-export function isMemorySavedMessage(
-  value: unknown,
-): value is MemorySavedMessage {
-  return (
-    isObject(value) &&
-    value.type === "memory_saved" &&
-    isMemoryFile(value.file)
-  );
-}
-
 function isLedgerEntry(value: unknown): value is LedgerEntry {
   return (
     isObject(value) &&
@@ -1835,8 +1760,6 @@ export function isServerMessage(value: unknown): value is ServerMessage {
     isAutonomousRunMessage(value) ||
     isStatusMessage(value) ||
     isListMessage(value) ||
-    isMemoryMessage(value) ||
-    isMemorySavedMessage(value) ||
     isWikiMessage(value) ||
     isE2ImportEventMessage(value) ||
     isSetupMessage(value)

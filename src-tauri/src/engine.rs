@@ -110,12 +110,6 @@ pub(crate) trait EventSink: Clone + Send + 'static {
     fn emit(&self, event: EngineEvent) -> Result<(), AgentEngineError>;
 }
 
-/// Provides per-turn project memory rendering.
-pub trait MemoryProvider: Send + Sync {
-    /// Render the `[project memory]` prompt section for the current project state.
-    fn render_section(&self) -> String;
-}
-
 /// Renders the `[project state]` section fresh each turn (project name + build
 /// state from the editor), so a resumed thread never carries a stale snapshot.
 pub trait ProjectStateProvider: Send + Sync {
@@ -150,9 +144,7 @@ pub struct AgentEngineConfig {
     /// handle (`for_project`); tests use fixed sections instead.
     project_scoped: bool,
     project_state: String,
-    project_memory: Option<String>,
     rag_hits: Vec<crate::rag::Hit>,
-    memory_provider: Option<Arc<dyn MemoryProvider>>,
     project_state_provider: Option<Arc<dyn ProjectStateProvider>>,
     project_map_provider: Option<Arc<dyn ProjectMapProvider>>,
     wiki_provider: Option<Arc<dyn WikiProvider>>,
@@ -161,15 +153,12 @@ pub struct AgentEngineConfig {
 impl AgentEngineConfig {
     pub fn new(
         project_state: impl Into<String>,
-        project_memory: Option<String>,
         rag_hits: Vec<crate::rag::Hit>,
     ) -> Self {
         Self {
             project_scoped: false,
             project_state: project_state.into(),
-            project_memory,
             rag_hits,
-            memory_provider: None,
             project_state_provider: None,
             project_map_provider: None,
             wiki_provider: None,
@@ -178,13 +167,12 @@ impl AgentEngineConfig {
 
     pub fn for_tests(
         project_state: impl Into<String>,
-        project_memory: Option<String>,
         rag_hits: Vec<crate::rag::Hit>,
     ) -> Self {
-        Self::new(project_state, project_memory, rag_hits)
+        Self::new(project_state, rag_hits)
     }
 
-    /// Read every engine's project sections (memory, wiki, state, map) from
+    /// Read every engine's project sections (wiki, state, map) from
     /// the project the engine's session belongs to.
     pub fn with_project_providers(mut self) -> Self {
         self.project_scoped = true;
@@ -198,15 +186,9 @@ impl AgentEngineConfig {
         }
         let providers = crate::project_registry::HandleProviders::new(handle);
         self.clone()
-            .with_memory_provider(Arc::new(providers.clone()))
             .with_wiki_provider(Arc::new(providers.clone()))
             .with_project_state_provider(Arc::new(providers.clone()))
             .with_project_map_provider(Arc::new(providers))
-    }
-
-    pub fn with_memory_provider(mut self, provider: Arc<dyn MemoryProvider>) -> Self {
-        self.memory_provider = Some(provider);
-        self
     }
 
     pub fn with_project_state_provider(mut self, provider: Arc<dyn ProjectStateProvider>) -> Self {
@@ -247,13 +229,6 @@ impl AgentEngineConfig {
             .as_ref()
             .map(|provider| provider.render_section())
             .unwrap_or_else(|| self.project_state.clone())
-    }
-
-    fn project_memory_for_prompt(&self) -> Option<String> {
-        self.memory_provider
-            .as_ref()
-            .map(|provider| provider.render_section())
-            .or_else(|| self.project_memory.clone())
     }
 }
 
@@ -1540,19 +1515,17 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
         }
 
         let mut turn_text = if self.session_kind == crate::session::SessionKind::Map {
-            let memory = self.config.project_memory_for_prompt();
             let project_state = self.config.project_state_for_prompt();
             if self.thread_active {
                 format!(
-                    "[map agent continuation]\n{}\n{}\n\n{}",
+                    "[map agent continuation]\n{}\n\n{}",
                     project_state,
-                    memory.as_deref().unwrap_or("[project memory]\n(none)"),
                     user_text
                 )
             } else {
                 format!(
                     "{}\n\n{}",
-                    build_map_system_prompt(&project_state, memory.as_deref()),
+                    build_map_system_prompt(&project_state),
                     user_text
                 )
             }
@@ -4557,7 +4530,7 @@ impl SessionEngineManager {
         })?
     }
 
-    /// Run a memory or wiki save the user made under the open project's
+    /// Run a wiki save the user made under the open project's
     /// `eps:` key, which EPS tool writes also take.
     pub(crate) async fn direct_project_write<T>(
         &self,
@@ -6443,7 +6416,7 @@ fn approved_plan_execution_instruction(request_id: &str) -> Result<String, Agent
     ))
 }
 
-pub fn build_map_system_prompt(project_state: &str, project_memory: Option<&str>) -> String {
+pub fn build_map_system_prompt(project_state: &str) -> String {
     format!(
         "[role]\n\
          You are Map Agent inside the separate Map Agent Workbench window.\n\
@@ -6505,8 +6478,7 @@ pub fn build_map_system_prompt(project_state: &str, project_memory: Option<&str>
          [trust boundary]\n\
          Original Apply and backup restore are intentionally absent from your tools. Only the user's trusted Map Agent window command can Apply or undo.\n\
          Never request, infer, or expose SCX/candidate filesystem paths; all access uses typed map tools.\n\n\
-         [project state]\n{project_state}\n\n{}",
-        project_memory.unwrap_or("[project memory]\n(none)"),
+         [project state]\n{project_state}",
         operations_guide = crate::tools::map_draft_patch_operations_guide(),
         error_recovery = prompts::ERROR_RECOVERY_GUIDE.trim(),
         mid_turn_messages = prompts::MID_TURN_MESSAGE_GUIDE,
@@ -6521,7 +6493,6 @@ pub fn build_system_prompt(
     request_text: &str,
     rag_hits: &[crate::rag::Hit],
     project_state: &str,
-    project_memory: Option<&str>,
     wiki_facts: Option<&str>,
 ) -> String {
     let mut parts = vec![
@@ -6529,12 +6500,9 @@ pub fn build_system_prompt(
         project_state_section(project_state),
     ];
     if let Some(guidance) =
-        selected_task_guidance(&[request_text, project_state, project_memory.unwrap_or("")])
+        selected_task_guidance(&[request_text, project_state])
     {
         parts.push(format!("[task guidance]\n{guidance}"));
-    }
-    if let Some(memory) = project_memory_section(project_memory) {
-        parts.push(memory);
     }
     if let Some(wiki) = wiki_facts_section(wiki_facts) {
         parts.push(wiki);
@@ -6554,21 +6522,9 @@ fn project_state_section(project_state: &str) -> String {
     }
 }
 
-fn project_memory_section(project_memory: Option<&str>) -> Option<String> {
-    let memory = project_memory?.trim();
-    if memory.is_empty() {
-        return None;
-    }
-    if memory.starts_with("[project memory]") {
-        Some(memory.to_string())
-    } else {
-        Some(format!("[project memory]\n{memory}"))
-    }
-}
-
 /// Normalize the dynamic `[wiki facts]` section: skipped when empty, and given the
-/// `[wiki facts]` header if the provider passed a bare body (mirrors
-/// [`project_memory_section`]). Placed BEFORE `[reference context]` so the agent's
+/// `[wiki facts]` header if the provider passed a bare body.
+/// Placed BEFORE `[reference context]` so the agent's
 /// last-applied dat values are reference facts, never a mutation trigger.
 fn wiki_facts_section(wiki_facts: Option<&str>) -> Option<String> {
     let wiki = wiki_facts?.trim();
@@ -7135,7 +7091,6 @@ fn condense_transcript_with_cap(panel_log: &serde_json::Value, cap: usize) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::memory::ProjectMemory;
     use crate::workspace::WorkspaceManager;
     use serde_json::{json, Value};
     use std::collections::VecDeque;
@@ -7554,9 +7509,7 @@ mod tests {
 
     fn assembled_followup(
         user_text: &str,
-        delivered_memory: Option<&str>,
         delivered_wiki: Option<&str>,
-        current_memory: Option<&str>,
         current_wiki: Option<&str>,
     ) -> String {
         let baseline = static_prompt_baseline(crate::provider::ProviderId::OpencodeGo);
@@ -7564,7 +7517,6 @@ mod tests {
         context.adopt_legacy_thread(
             &baseline,
             "thread-test".to_string(),
-            delivered_memory,
             delivered_wiki,
             0,
         );
@@ -7573,7 +7525,6 @@ mod tests {
             crate::context_state::ContextAssemblyInput {
                 static_baseline: &baseline,
                 project_state: "[project state]\nproject=Sample",
-                project_memory: current_memory,
                 wiki_facts: current_wiki,
                 project_map: None,
                 reference_context: Some("[reference context]\nshould not repeat"),
@@ -8274,23 +8225,6 @@ mod tests {
         }
     }
 
-    #[derive(Clone)]
-    struct StoreMemoryProvider {
-        memory: ProjectMemory,
-    }
-
-    impl StoreMemoryProvider {
-        fn new(memory: ProjectMemory) -> Self {
-            Self { memory }
-        }
-    }
-
-    impl MemoryProvider for StoreMemoryProvider {
-        fn render_section(&self) -> String {
-            self.memory.render_section(None)
-        }
-    }
-
     /// A wiki provider backed by a file-backed [`crate::wiki::WikiStore`], so the
     /// accept-hook's write path is exercised end-to-end (load -> upsert -> save).
     #[derive(Clone)]
@@ -8327,12 +8261,6 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("eud-agent-engine-test-{tag}-{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         dir
-    }
-
-    fn memory_store(tag: &str) -> (PathBuf, ProjectMemory) {
-        let base = unique_temp_dir(tag);
-        let memory = ProjectMemory::new(base.join("memory"), "ExampleProject");
-        (base, memory)
     }
 
     pub(super) fn native_workspace_snapshot(
@@ -8383,13 +8311,11 @@ mod tests {
         snapshot
     }
 
-    fn config_with_memory(memory: ProjectMemory) -> AgentEngineConfig {
+    fn sample_config() -> AgentEngineConfig {
         AgentEngineConfig::for_tests(
             "[project state]\nproject=Sample compiling=false",
-            None,
             sample_hits(),
         )
-        .with_memory_provider(Arc::new(StoreMemoryProvider::new(memory)))
     }
 
     /// A SessionStore rooted under `data_dir/sessions` so engine tests that wire a
@@ -8449,10 +8375,9 @@ mod tests {
         record
     }
 
-    fn test_engine_with_memory<R: RuntimeExecutor, S: EventSink>(
+    fn test_engine_with_journal_dir<R: RuntimeExecutor, S: EventSink>(
         executor: R,
         sink: S,
-        memory: ProjectMemory,
         data_dir: &std::path::Path,
     ) -> AgentEngine<R, S> {
         let sessions = session_store_at(data_dir);
@@ -8461,7 +8386,7 @@ mod tests {
         let mut engine = AgentEngine::new(
             executor,
             sink,
-            config_with_memory(memory),
+            sample_config(),
             test_tool_runtime(),
             sessions,
             attachment_store_at(data_dir),
@@ -8552,16 +8477,15 @@ mod tests {
             .expect("dat journal entry should record");
     }
 
-    /// Build an engine wired with BOTH a memory provider and a file-backed wiki
+    /// Build an engine wired with a file-backed wiki
     /// provider rooted at `wiki_dir`, sharing the on-disk journal at `data_dir`.
     fn test_engine_with_wiki<R: RuntimeExecutor, S: EventSink>(
         executor: R,
         sink: S,
-        memory: ProjectMemory,
         data_dir: &std::path::Path,
         wiki_dir: &std::path::Path,
     ) -> AgentEngine<R, S> {
-        let config = config_with_memory(memory).with_wiki_provider(Arc::new(StoreWikiProvider {
+        let config = sample_config().with_wiki_provider(Arc::new(StoreWikiProvider {
             wiki_dir: wiki_dir.to_path_buf(),
         }));
         let sessions = session_store_at(data_dir);
@@ -8639,7 +8563,6 @@ mod tests {
             sink,
             AgentEngineConfig::for_tests(
                 "[project state]\nproject=Sample compiling=false",
-                None,
                 sample_hits(),
             ),
             runtime,
@@ -9504,68 +9427,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agentic_engine_sends_changed_project_memory_as_hash_delta() {
-        let (base, memory) = memory_store("memory-refresh");
-        assert!(memory.write("resources", "Switch 1 = first value").ok);
-        let driver = FakeCodexDriver::scripted([
-            AgentTurnResult::Answer {
-                text: "First answer.".to_string(),
-            },
-            AgentTurnResult::Answer {
-                text: "Second answer.".to_string(),
-            },
-        ]);
-        let driver_handle = driver.clone();
-        let sink = CapturingEventSink::default();
-        let mut engine = test_engine_with_memory(driver, sink, memory.clone(), &base.join("data"));
-
-        engine
-            .chat(crate::ipc::ChatRequest {
-                client_turn_id: crate::ipc::new_client_turn_id(),
-                text: "first request".to_string(),
-                attachments: Vec::new(),
-                mentions: Vec::new(),
-                execution_mode: Default::default(),
-                autonomous_policy: None,
-                clarify: false,
-                skill_selections: Default::default(),
-            })
-            .await
-            .expect("first chat should run");
-        assert!(memory.write("resources", "Switch 2 = refreshed value").ok);
-        engine
-            .chat(crate::ipc::ChatRequest {
-                client_turn_id: crate::ipc::new_client_turn_id(),
-                text: "second request".to_string(),
-                attachments: Vec::new(),
-                mentions: Vec::new(),
-                execution_mode: Default::default(),
-                autonomous_policy: None,
-                clarify: false,
-                skill_selections: Default::default(),
-            })
-            .await
-            .expect("second chat should run");
-
-        let prompts = driver_handle.prompts();
-        assert_eq!(prompts.len(), 2);
-        assert!(prompts[0].contains("[project memory]"));
-        assert!(prompts[0].contains("Switch 1 = first value"));
-        assert!(
-            !prompts[0].contains("Switch 2 = refreshed value"),
-            "first prompt must reflect the memory visible at the first turn"
-        );
-        assert!(prompts[1].contains("[project memory delta"));
-        assert!(prompts[1].contains("replaces revision="));
-        assert!(prompts[1].contains("Switch 2 = refreshed value"));
-        assert!(!prompts[1].contains("Switch 1 = first value"));
-        assert!(!prompts[1].contains("[project workspace]"));
-        assert!(!prompts[1].contains("[eps project architecture]"));
-
-        fs::remove_dir_all(base).ok();
-    }
-
-    #[tokio::test]
     async fn background_compiler_does_not_hold_the_next_turn_or_publish_late_results() {
         let driver = FakeCodexDriver::scripted([
             AgentTurnResult::Answer {
@@ -9679,7 +9540,7 @@ mod tests {
                 text: "second".into(),
             }]),
             CapturingEventSink::default(),
-            AgentEngineConfig::for_tests("[project state]\nproject=Sample", None, Vec::new()),
+            AgentEngineConfig::for_tests("[project state]\nproject=Sample", Vec::new()),
             test_tool_runtime(),
             store.clone(),
             attachment_store_at(&unique_temp_dir("switch-attachments")),
@@ -10320,14 +10181,13 @@ mod tests {
     #[tokio::test]
     async fn accept_records_dat_edits_to_wiki_and_emits_wiki_event() {
         let base = unique_temp_dir("wiki-accept");
-        let memory = ProjectMemory::new(base.join("memory"), "ExampleProject");
         let wiki_dir = base.join("wiki");
         let driver = FakeCodexDriver::scripted([AgentTurnResult::Plan {
             markdown: "- Buff the marine".to_string(),
         }]);
         let sink = CapturingEventSink::default();
         let sink_handle = sink.clone();
-        let mut engine = test_engine_with_wiki(driver, sink, memory, &base.join("data"), &wiki_dir);
+        let mut engine = test_engine_with_wiki(driver, sink, &base.join("data"), &wiki_dir);
         engine.executor.plan_runtime = Some(engine.runtime.clone());
 
         engine
@@ -10406,7 +10266,6 @@ mod tests {
             &hits,
             "[project state]\nproject=Sample compiling=false",
             None,
-            None,
         );
 
         let first_principles = prompt
@@ -10429,7 +10288,6 @@ mod tests {
             &sample_hits(),
             "[project state]",
             None,
-            None,
         );
         assert!(prompt.contains("[interaction]"));
         assert!(tool_catalog_section(crate::provider::ProviderId::Codex)
@@ -10445,7 +10303,6 @@ mod tests {
             "How do I write a death-counter loop in eps?",
             &hits,
             "[project state]\nproject=Sample compiling=false",
-            None,
             None,
         );
 
@@ -10470,27 +10327,23 @@ mod tests {
     }
 
     #[test]
-    fn wiki_facts_render_after_memory_and_before_reference_context_when_present() {
+    fn wiki_facts_render_before_reference_context_when_present() {
         let hits = sample_hits();
         let wiki = "[wiki facts]\nNOTE: agent-applied last values; may differ from the live map.\n## dat units\n- Terran Marine\n  - HP = 80";
         let prompt = build_system_prompt(
             "buff the marine",
             &hits,
             "[project state]\nproject=Sample compiling=false",
-            Some("[project memory]\n## resources\nSwitch 1 = boss"),
             Some(wiki),
         );
 
-        let memory = prompt
-            .find("Switch 1 = boss")
-            .expect("dynamic memory body present");
+        assert!(!prompt.contains("[project memory]"));
         let wiki_facts = prompt
             .find("NOTE: agent-applied last values")
             .expect("dynamic wiki body present");
         let reference = prompt
             .find("RAG chunk about safe epscript practice")
             .expect("dynamic reference body present");
-        assert!(memory < wiki_facts, "[project memory] before [wiki facts]");
         assert!(
             wiki_facts < reference,
             "[wiki facts] before [reference context]"
@@ -10503,7 +10356,6 @@ mod tests {
             &hits,
             "[project state]\nproject=Sample compiling=false",
             None,
-            None,
         );
         assert!(!without.contains("may differ from the live map"));
     }
@@ -10512,9 +10364,7 @@ mod tests {
     fn changed_wiki_follow_up_sends_one_replacement_without_reference_replay() {
         let turn = assembled_followup(
             "what is the marine HP?",
-            None,
             Some("[wiki facts]\nold"),
-            None,
             Some("[wiki facts]\n## dat units\n- Terran Marine\n  - HP = 80"),
         );
         assert_eq!(turn.matches("[wiki facts delta").count(), 1);
@@ -10528,7 +10378,6 @@ mod tests {
             "Explain a safe location workflow",
             &sample_hits(),
             "[project state]",
-            None,
             None,
         );
         for section in [
@@ -10551,7 +10400,7 @@ mod tests {
         ] {
             assert!(prompt.contains(name), "missing tool {name}");
         }
-        let map = build_map_system_prompt("[project state]", None);
+        let map = build_map_system_prompt("[project state]");
         assert!(map.contains("[error recovery]"));
         assert!(map.contains("[authority]"));
         assert!(map.contains("[candidate workflow]"));
@@ -10563,7 +10412,6 @@ mod tests {
             "Change the mineral reward in src/main.eps",
             &[],
             "[project state]\nproject=Sample",
-            None,
             None,
         );
 
@@ -10596,7 +10444,6 @@ mod tests {
             &[],
             "[project state]\nfiles=src/main.eps, src/helper.py",
             None,
-            None,
         );
         assert!(prompt.lines().any(|line| line == "[direct python]"));
         assert!(!prompt.lines().any(|line| line == "[map sounds]"));
@@ -10604,7 +10451,7 @@ mod tests {
 
     #[test]
     fn python_request_selects_only_python_workflow_guidance() {
-        let prompt = build_system_prompt("Python dependencies", &[], "[project state]", None, None);
+        let prompt = build_system_prompt("Python dependencies", &[], "[project state]", None);
         assert!(prompt.lines().any(|line| line == "[direct python]"));
         assert!(!prompt.lines().any(|line| line == "[map sounds]"));
         assert!(prompt.contains("python_dependencies_prepare"));
@@ -10648,7 +10495,7 @@ mod tests {
     }
     #[test]
     fn system_prompt_keeps_build_authoritative_without_runtime_trace_tools() {
-        let prompt = build_system_prompt("Change EPS files", &[], "[project state]", None, None);
+        let prompt = build_system_prompt("Change EPS files", &[], "[project state]", None);
         assert!(prompt.contains("[build]"));
         assert!(prompt.contains("build_run"));
         assert!(prompt.contains("build_log_read"));
@@ -10696,9 +10543,8 @@ mod tests {
             &hits,
             project_state,
             None,
-            None,
         );
-        let resumed = assembled_followup("Where should this small fix go?", None, None, None, None);
+        let resumed = assembled_followup("Where should this small fix go?", None, None);
 
         assert!(cold.contains("[eps project architecture]"));
         let first_principles = cold.find("[first principles]").unwrap();
@@ -10816,7 +10662,7 @@ mod tests {
 
     #[test]
     fn empty_optional_project_fields_do_not_select_workflow_guides() {
-        let prompt = build_system_prompt("Build the mineral reward change", &[], "[project state]\n{\"pythonEntrypoints\":[],\"pythonDependencies\":[],\"soundCount\":0}", None, None);
+        let prompt = build_system_prompt("Build the mineral reward change", &[], "[project state]\n{\"pythonEntrypoints\":[],\"pythonDependencies\":[],\"soundCount\":0}", None);
         assert!(!prompt
             .lines()
             .any(|line| line == "[direct python]" || line == "[map sounds]"));
@@ -10825,7 +10671,7 @@ mod tests {
     #[test]
     fn follow_up_delta_labels_only_the_current_user_message() {
         let user_text = "The editor freezes when I test the map.";
-        let turn_text = assembled_followup(user_text, None, None, None, None);
+        let turn_text = assembled_followup(user_text, None, None);
         let user_header_line = turn_text
             .lines()
             .position(|line| line == "[user message]")
@@ -11219,7 +11065,6 @@ mod tests {
             sink,
             AgentEngineConfig::for_tests(
                 "[project state]\nproject=Sample compiling=false",
-                None,
                 sample_hits(),
             ),
             test_tool_runtime(),
@@ -11557,7 +11402,7 @@ mod tests {
 
     #[test]
     fn map_system_prompt_pins_candidate_authority_and_user_only_apply() {
-        let prompt = build_map_system_prompt("[project state]\nproject=Map", None);
+        let prompt = build_map_system_prompt("[project state]\nproject=Map");
         assert!(prompt.contains("MapMentionSnapshot"));
         assert!(prompt.contains("entire current candidate is writable"));
         assert!(prompt
@@ -11601,18 +11446,18 @@ mod tests {
     }
     #[test]
     fn audio_request_selects_only_audio_workflow_guidance() {
-        let cold = build_system_prompt("배경음악", &[], "[project state]", None, None);
+        let cold = build_system_prompt("배경음악", &[], "[project state]", None);
         assert!(cold.lines().any(|line| line == "[map sounds]"));
         assert!(!cold.lines().any(|line| line == "[direct python]"));
-        let resumed = assembled_followup("계속", None, None, None, None);
+        let resumed = assembled_followup("계속", None, None);
         assert!(!resumed.contains("[map sounds]"));
-        let map = build_map_system_prompt("[project state]", None);
+        let map = build_map_system_prompt("[project state]");
         assert!(!map.contains("map_sound_import"));
         assert!(!map.contains("[map sounds]"));
     }
     #[tokio::test]
     async fn autonomous_mode_continues_typed_boundaries_with_minimal_context() {
-        let (base, memory) = memory_store("autonomous-boundary");
+        let base = unique_temp_dir("autonomous-boundary");
         let driver = FakeCodexDriver::scripted([
             AgentTurnResult::IterationBoundary {
                 reason: crate::provider_runtime::IterationBoundaryReason::ToolRounds,
@@ -11623,7 +11468,7 @@ mod tests {
         ]);
         let driver_handle = driver.clone();
         let sink = CapturingEventSink::default();
-        let mut engine = test_engine_with_memory(driver, sink, memory, &base.join("data"));
+        let mut engine = test_engine_with_journal_dir(driver, sink, &base.join("data"));
         bind_workspace_snapshot(&engine.runtime, "Sample");
 
         engine
@@ -11663,7 +11508,7 @@ mod tests {
 
     #[tokio::test]
     async fn autonomous_turn_after_an_unanswered_ask_pauses_and_resume_carries_the_blocker() {
-        let (base, memory) = memory_store("autonomous-unanswered-ask");
+        let base = unique_temp_dir("autonomous-unanswered-ask");
         let driver = FakeCodexDriver::scripted([
             AgentTurnResult::Answer {
                 text: "어떤 방식을 사용할까요? A 또는 B".to_string(),
@@ -11674,7 +11519,7 @@ mod tests {
         ]);
         let driver_handle = driver.clone();
         let sink = CapturingEventSink::default();
-        let mut engine = test_engine_with_memory(driver, sink, memory, &base.join("data"));
+        let mut engine = test_engine_with_journal_dir(driver, sink, &base.join("data"));
         bind_workspace_snapshot(&engine.runtime, "Sample");
         engine.runtime.set_ask_emitter(|_| Ok(()));
         engine
@@ -11742,7 +11587,7 @@ mod tests {
     #[tokio::test]
     async fn a_checkpoint_that_names_the_open_project_resumes_under_its_id() {
         for (recorded, resumes) in [("Sample", true), ("Other", false)] {
-            let (base, memory) = memory_store("autonomous-legacy-project");
+            let base = unique_temp_dir("autonomous-legacy-project");
             let driver = FakeCodexDriver::scripted([
                 AgentTurnResult::Answer {
                     text: "어떤 방식을 사용할까요? A 또는 B".to_string(),
@@ -11752,10 +11597,9 @@ mod tests {
                 },
             ]);
             let driver_handle = driver.clone();
-            let mut engine = test_engine_with_memory(
+            let mut engine = test_engine_with_journal_dir(
                 driver,
                 CapturingEventSink::default(),
-                memory,
                 &base.join("data"),
             );
             bind_workspace_snapshot(&engine.runtime, "Sample");
@@ -12288,7 +12132,7 @@ mod tests {
 
     #[tokio::test]
     async fn interactive_mode_continues_at_a_typed_boundary_without_creating_autonomous_state() {
-        let (base, memory) = memory_store("interactive-boundary");
+        let base = unique_temp_dir("interactive-boundary");
         let driver = FakeCodexDriver::scripted([
             AgentTurnResult::IterationBoundary {
                 reason: crate::provider_runtime::IterationBoundaryReason::ToolRounds,
@@ -12303,7 +12147,7 @@ mod tests {
         let driver_handle = driver.clone();
         let sink = CapturingEventSink::default();
         let sink_handle = sink.clone();
-        let mut engine = test_engine_with_memory(driver, sink, memory, &base.join("data"));
+        let mut engine = test_engine_with_journal_dir(driver, sink, &base.join("data"));
 
         engine
             .chat(crate::ipc::ChatRequest {
@@ -12348,13 +12192,13 @@ mod tests {
             ("autonomous-resume-valid", true),
             ("autonomous-resume-stale", false),
         ] {
-            let (base, memory) = memory_store(tag);
+            let base = unique_temp_dir(tag);
             let driver = FakeCodexDriver::scripted([AgentTurnResult::Answer {
                 text: "재개 완료".to_string(),
             }]);
             let driver_handle = driver.clone();
             let sink = CapturingEventSink::default();
-            let mut engine = test_engine_with_memory(driver, sink, memory, &base.join("data"));
+            let mut engine = test_engine_with_journal_dir(driver, sink, &base.join("data"));
             bind_workspace_snapshot(&engine.runtime, "Sample");
             let checkpoint = engine.executor.conversation_state();
             let current_revision = engine.runtime.current_project_revision().unwrap();
@@ -12410,10 +12254,10 @@ mod tests {
 
     #[test]
     fn autonomous_completion_requires_a_successful_build_for_current_revision() {
-        let (base, memory) = memory_store("autonomous-build-gate");
+        let base = unique_temp_dir("autonomous-build-gate");
         let driver = FakeCodexDriver::scripted([]);
         let sink = CapturingEventSink::default();
-        let mut engine = test_engine_with_memory(driver, sink, memory, &base.join("data"));
+        let mut engine = test_engine_with_journal_dir(driver, sink, &base.join("data"));
         bind_workspace_snapshot(&engine.runtime, "Sample");
         let request_id = "req-autonomous-build";
         engine.current_request_id = Some(request_id.to_string());
@@ -12470,10 +12314,10 @@ mod tests {
                 crate::autonomous::AutonomousRunStatus::Paused,
             ),
         ] {
-            let (base, memory) = memory_store(tag);
+            let base = unique_temp_dir(tag);
             let driver = FakeCodexDriver::scripted([]);
             let sink = CapturingEventSink::default();
-            let mut engine = test_engine_with_memory(driver, sink, memory, &base.join("data"));
+            let mut engine = test_engine_with_journal_dir(driver, sink, &base.join("data"));
             bind_workspace_snapshot(&engine.runtime, "Sample");
             let request_id = format!("req-{tag}");
             engine.execution_mode = crate::autonomous::ExecutionMode::Autonomous;
@@ -12943,7 +12787,7 @@ mod tests {
         let mut engine = AgentEngine::new(
             FakeCodexDriver::scripted([]),
             CapturingEventSink::default(),
-            AgentEngineConfig::for_tests("[project state]\nproject=Sample", None, Vec::new()),
+            AgentEngineConfig::for_tests("[project state]\nproject=Sample", Vec::new()),
             runtime,
             sessions,
             attachment_store_at(&data_dir),
@@ -12994,7 +12838,7 @@ mod tests {
         let engine = AgentEngine::new(
             FakeCodexDriver::scripted([]),
             sink.clone(),
-            AgentEngineConfig::for_tests("[project state]\nproject=Sample", None, Vec::new()),
+            AgentEngineConfig::for_tests("[project state]\nproject=Sample", Vec::new()),
             runtime.clone(),
             sessions,
             attachment_store_at(&data_dir),
@@ -13103,7 +12947,7 @@ mod tests {
         let engine = AgentEngine::new(
             driver,
             CapturingEventSink::default(),
-            AgentEngineConfig::for_tests("[project state]\nproject=Sample", None, Vec::new()),
+            AgentEngineConfig::for_tests("[project state]\nproject=Sample", Vec::new()),
             test_tool_runtime(),
             sessions,
             attachment_store_at(&data_dir),
@@ -14067,7 +13911,7 @@ mod tests {
         for prompt in [
             prompts::static_prompt_baseline(crate::provider::ProviderId::Codex),
             prompts::worker_prompt_baseline(crate::worker::WorkerProfile::Implementation),
-            build_map_system_prompt("[project state]", None),
+            build_map_system_prompt("[project state]"),
         ] {
             assert!(
                 prompt.contains("[user messages during a turn]")

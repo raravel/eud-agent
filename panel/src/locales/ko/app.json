@@ -130,9 +130,6 @@
     "starcraftPickFailed": "StarCraft 폴더를 설정하지 못했습니다. StarCraft: Remastered 설치 폴더를 선택해 주세요.",
     "soundFailed": "알림음을 재생하지 못했습니다."
   },
-  "memory": {
-    "saved": "메모리를 저장했습니다."
-  },
   "launcher": {
     "importStateFailed": "가져온 프로젝트 상태를 확인하지 못했습니다. 프로젝트를 다시 선택해 주세요.",
     "createFailed": "Native 프로젝트를 만들지 못했습니다.",

@@ -1,6 +1,14 @@
-# Project Memory
+# Project Memory (retired)
 
-Current contract (2026-10-01): automatic post-turn harness synchronization has been removed.
+As of 2026-12-26, the panel has no memory tab or editor. The read and save
+commands are retired. EPS and Map prompts no longer include memory files or
+track a memory hash. Existing files remain on disk for compatibility with
+legacy imports. The DAT wiki still uses `.eud-agent/memory/wiki/ledger.json`.
+Session checkpoints remain independent.
+
+## Historical design
+
+On 2026-10-01, automatic post-turn harness synchronization was removed.
 No in-game confirmation releases a document/memory generator, and no pending legacy job is
 resumed or applied. Existing memory and accepted documents, portable storage, safe legacy
 imports, ordinary document access and the user-owned memory editor remain. Historical

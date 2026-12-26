@@ -1,5 +1,5 @@
 use super::{
-    condense_transcript, project_memory_section, project_state_section, prompts,
+    condense_transcript, project_state_section, prompts,
     reference_context_section, wiki_facts_section, AgentEngine, AgentEngineError, EventSink,
 };
 use crate::provider_runtime::RuntimeExecutor;
@@ -29,10 +29,6 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
             .filter(|_| luck_defense_offered);
         let project_state = project_state_section(&self.config.project_state_for_prompt());
         let mut project_map = self.config.project_map_for_prompt();
-        let memory = self
-            .config
-            .project_memory_for_prompt()
-            .and_then(|memory| project_memory_section(Some(&memory)));
         let wiki = self
             .config
             .wiki_section_for_prompt(user_text)
@@ -69,7 +65,6 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
                 .initialize_context_state(
                     &self.session_id,
                     &static_baseline,
-                    memory.as_deref(),
                     wiki.as_deref(),
                 )
                 .map_err(|error| AgentEngineError::new(error.to_string()))?;
@@ -162,7 +157,6 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
                     user_text,
                     &project_state,
                     project_map.as_deref().unwrap_or(""),
-                    memory.as_deref().unwrap_or(""),
                     &task_snapshot,
                     resolved_mentions.unwrap_or(""),
                     replay.as_deref().unwrap_or(""),
@@ -176,7 +170,6 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
                 task_guidance: selected_guidance.as_deref(),
                 static_baseline: &static_baseline,
                 project_state: &project_state,
-                project_memory: memory.as_deref(),
                 wiki_facts: wiki.as_deref(),
                 project_map: project_map.as_deref(),
                 reference_context: reference_context.as_deref(),

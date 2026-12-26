@@ -21,7 +21,7 @@ tool/ASK/build state, working workspace, and immutable event route. Commands wit
 session are serialized; different sessions/providers may overlap read turns.
 
 Write intent creates a concurrent session registration immediately. Only operations that touch
-shared native project/map/memory/build state and canonical workspace acceptance enter a short per-project
+shared native project/map/wiki/build state and canonical workspace acceptance enter a short per-project
 transaction. A changeset under review does not block another session from editing or building.
 
 ## Durable session records
@@ -97,7 +97,6 @@ Each session file contains the flattened metadata plus strict provider authority
       "provider": "claude-code",
       "conversationKey": "019ece1c-...",
       "epoch": 3,
-      "memorySha256": "<sha256>",
       "wikiSha256": "<sha256>",
       "taskRevision": 8
     }
@@ -499,8 +498,8 @@ All conversation commands include `sessionId`:
 | `harness_decision` | accept/reject an atomic harness document changeset |
 
 `session_list`, `session_load`, `session_create`, `session_update_log`, `session_rename`, and
-`session_delete` do not require write registration. `memory_save` and `wiki_save` use short
-project transactions.
+`session_delete` do not require write registration. `wiki_save` uses a short
+project transaction.
 
 Every conversation event has a required immutable `sessionId`:
 

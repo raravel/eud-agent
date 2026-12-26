@@ -42,7 +42,6 @@ import type {
   FileEntry,
   TeamTask,
   LedgerEntry,
-  MemoryFile,
   PanelLog,
   MentionInstance,
   ProgressStage,
@@ -222,31 +221,6 @@ export interface WikiState {
   entries: Record<string, LedgerEntry>;
 }
 
-/** Editable project memory snapshot + per-tab draft state. */
-export interface MemoryViewState {
-  project: string;
-  files: Record<MemoryFile, string>;
-  activeTab: MemoryFile;
-  drafts: Partial<Record<MemoryFile, string>>;
-  dirty: Record<MemoryFile, boolean>;
-}
-
-const MEMORY_FILE_ORDER: readonly MemoryFile[] = [
-  "resources",
-  "structure",
-  "conventions",
-  "lessons",
-];
-
-function cleanMemoryDirty(): Record<MemoryFile, boolean> {
-  return {
-    resources: false,
-    structure: false,
-    conventions: false,
-    lessons: false,
-  };
-}
-
 /** Immutable snapshot the UI renders from. */
 export interface PanelState {
   phase: Phase;
@@ -269,10 +243,6 @@ export interface PanelState {
   ask: AskState | null;
   /** Every EPS → Map team task of this session, as last announced. */
   teamTasks: TeamTask[];
-  /** Whether the project-memory overlay is open. */
-  memoryOpen: boolean;
-  /** Project memory snapshot/drafts (null until `memory` arrives). */
-  memory: MemoryViewState | null;
   /**
    * The dat-edit wiki ledger (null until the first `wiki` event / `wiki_get`).
    * Kept in sync by the server's push after every accept that records a dat edit.
@@ -376,10 +346,6 @@ export interface PanelStore {
   ragWarmupChanged(state: Exclude<RagGateState, "unknown">): void;
   /** Explicit native-project availability setter (App/backend can drive this). */
   projectAvailabilityChanged(available: boolean): void;
-  /** `memory` - populate the memory view and clear local drafts. */
-  memoryReceived(project: string, files: Record<MemoryFile, string>): void;
-  /** `memory_saved` - commit the saved draft and clear that tab's dirty flag. */
-  memorySaved(file: MemoryFile): void;
   /**
    * `wiki` (push event, or the resolved value of `wiki_get`/`wiki_save`) -
    * replace the dat-edit ledger snapshot.
@@ -400,16 +366,6 @@ export interface PanelStore {
    * an edited draft. Returns the removed user entry for input restoration.
    */
   rewindTo(logEntryId: number): LogEntry | null;
-  /** Open the project-memory overlay. */
-  memoryOpened(): void;
-  /** Close the project-memory overlay. */
-  memoryClosed(): void;
-  /** Select a project-memory tab. */
-  memoryTabSelected(file: MemoryFile): void;
-  /** Update a memory tab draft and dirty flag. */
-  memoryEdited(file: MemoryFile, content: string): void;
-  /** A memory_save command was sent; await memory_saved. */
-  memorySaveSent(file: MemoryFile): void;
 
   // ---- mid-turn steering ----
   /** A message was sent to the running turn; it waits as "전달 대기". */
@@ -513,8 +469,6 @@ export function createPanelStore(): PanelStore {
     plan: null as PlanState | null,
     ask: null as AskState | null,
     teamTasks: [] as TeamTask[],
-    memoryOpen: false,
-    memory: null as MemoryViewState | null,
     // The dat-edit wiki ledger snapshot (null until the first `wiki` event /
     // wiki_get). Replaced wholesale by wikiReceived.
     wikiData: null as WikiState | null,
@@ -561,8 +515,6 @@ export function createPanelStore(): PanelStore {
       plan: core.plan,
       ask: core.ask,
       teamTasks: core.teamTasks,
-      memoryOpen: core.memoryOpen,
-      memory: core.memory,
       wikiData: core.wikiData,
       turn: core.turn,
       contextUsage: core.contextUsage,
@@ -1141,41 +1093,6 @@ export function createPanelStore(): PanelStore {
       emit();
     },
 
-    memoryReceived(project, files) {
-      core.memory = {
-        project,
-        files,
-        activeTab:
-          core.memory?.activeTab && MEMORY_FILE_ORDER.includes(core.memory.activeTab)
-            ? core.memory.activeTab
-            : "resources",
-        drafts: {},
-        dirty: cleanMemoryDirty(),
-      };
-      emit();
-    },
-
-    memorySaved(file) {
-      if (core.memory === null) {
-        emit();
-        return;
-      }
-      const draft = core.memory.drafts[file];
-      const files =
-        draft === undefined
-          ? core.memory.files
-          : { ...core.memory.files, [file]: draft };
-      const drafts = { ...core.memory.drafts };
-      delete drafts[file];
-      core.memory = {
-        ...core.memory,
-        files,
-        drafts,
-        dirty: { ...core.memory.dirty, [file]: false },
-      };
-      emit();
-    },
-
     wikiReceived(version, entries) {
       core.wikiData = { version, entries };
       emit();
@@ -1267,43 +1184,6 @@ export function createPanelStore(): PanelStore {
       return entry;
     },
 
-
-    memoryOpened() {
-      core.memoryOpen = true;
-      emit();
-    },
-
-    memoryClosed() {
-      core.memoryOpen = false;
-      emit();
-    },
-
-    memoryTabSelected(file) {
-      if (core.memory !== null) {
-        core.memory = { ...core.memory, activeTab: file };
-      }
-      emit();
-    },
-
-    memoryEdited(file, content) {
-      if (core.memory === null) {
-        emit();
-        return;
-      }
-      core.memory = {
-        ...core.memory,
-        drafts: { ...core.memory.drafts, [file]: content },
-        dirty: {
-          ...core.memory.dirty,
-          [file]: content !== core.memory.files[file],
-        },
-      };
-      emit();
-    },
-
-    memorySaveSent(_file) {
-      emit();
-    },
 
     // ---- mid-turn steering ----
     steerSent(steer) {

@@ -659,7 +659,6 @@ mod tests {
             "remote_tailscale_install",
             "remote_tailscale_login",
             "workspace_read_bytes",
-            "memory_save",
             "git_revert",
             "autonomous_resume",
             "attachment_stage",

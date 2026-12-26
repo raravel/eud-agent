@@ -7,7 +7,6 @@
 use std::collections::BTreeSet;
 
 use crate::config::{DataDirs, NotificationChannelSettings, NotificationSettings};
-use crate::memory::ProjectMemory;
 use serde::{Deserialize, Serialize};
 use tauri::Emitter;
 
@@ -322,44 +321,6 @@ pub struct StatusResponse {
 pub struct ListResponse {
     /// Native EPS files in deterministic project order.
     pub files: Vec<FileEntry>,
-}
-
-/// `memory_get` command output.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MemoryGetResponse {
-    /// Current native project name.
-    pub project: String,
-    /// Project memory markdown files.
-    pub files: MemoryFiles,
-}
-
-/// Project memory markdown file payloads.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MemoryFiles {
-    /// Resource ledger.
-    pub resources: String,
-    /// Project/file structure notes.
-    pub structure: String,
-    /// Naming and trigger conventions.
-    pub conventions: String,
-    /// User corrections and durable lessons.
-    pub lessons: String,
-}
-
-/// `memory_save` command input.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MemorySaveRequest {
-    /// Memory file name (`resources`, `structure`, `conventions`, or `lessons`).
-    pub file: String,
-    /// Full replacement markdown content.
-    pub content: String,
-}
-
-/// `memory_save` command output.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MemorySaveResponse {
-    /// Saved memory file name.
-    pub file: String,
 }
 
 /// `workspace_list` command output for the current native project.
@@ -859,75 +820,6 @@ pub async fn list_inner(
     Ok(ListResponse { files })
 }
 
-/// Build the `memory_get` payload for the validated current native project.
-pub fn memory_get_payload(
-    handle: &crate::project_registry::ProjectHandle,
-    project: &str,
-) -> Result<MemoryGetResponse, String> {
-    let memory = current_memory_for_project(handle, project)?;
-    Ok(MemoryGetResponse {
-        project: memory.project_name().to_string(),
-        files: MemoryFiles {
-            resources: memory.read("resources"),
-            structure: memory.read("structure"),
-            conventions: memory.read("conventions"),
-            lessons: memory.read("lessons"),
-        },
-    })
-}
-
-/// Save one project memory file in the validated current native project.
-pub fn memory_save_payload(
-    handle: &crate::project_registry::ProjectHandle,
-    project: &str,
-    file: &str,
-    content: &str,
-) -> Result<MemorySaveResponse, String> {
-    let memory = current_memory_for_project(handle, project)?;
-    let result = memory.write(file, content);
-    if !result.ok {
-        return Err(result.reason);
-    }
-
-    Ok(MemorySaveResponse {
-        file: file.to_string(),
-    })
-}
-
-/// Read project memory for the current native project.
-#[tauri::command]
-pub async fn memory_get(
-    window: tauri::WebviewWindow,
-    registry: tauri::State<'_, crate::project_registry::ProjectRegistry>,
-) -> Result<MemoryGetResponse, String> {
-    let handle = registry.for_window(window.label())?;
-    let project = current_project_from_status(&handle)?;
-    memory_get_payload(&handle, &project)
-}
-
-/// Save one memory file for the current native project.
-#[tauri::command]
-pub(crate) async fn memory_save(
-    window: tauri::WebviewWindow,
-    registry: tauri::State<'_, crate::project_registry::ProjectRegistry>,
-    engines: tauri::State<'_, crate::engine::SessionEngineManager>,
-    file: String,
-    content: String,
-) -> Result<MemorySaveResponse, String> {
-    let request = MemorySaveRequest { file, content };
-    let handle = registry.for_window(window.label())?;
-    let admission = handle.clone();
-    let _admitted = admission.admit()?;
-    let project = current_project_from_status(&handle)?;
-    let project_for_write = project.clone();
-    let key = handle.id().clone();
-    engines
-        .direct_project_write(&key, move || {
-            memory_save_payload(&handle, &project_for_write, &request.file, &request.content)
-        })
-        .await
-}
-
 /// Build the `wiki_get` payload for the validated current native project.
 pub fn wiki_get_payload(
     handle: &crate::project_registry::ProjectHandle,
@@ -1103,7 +995,7 @@ pub async fn workspace_search(
 fn current_memory_for_project(
     handle: &crate::project_registry::ProjectHandle,
     project: &str,
-) -> Result<ProjectMemory, String> {
+) -> Result<crate::memory::ProjectMemory, String> {
     let memory = handle.memory()?;
     if memory.project_name() != project {
         return Err("the requested project is not the validated current project".to_string());
@@ -1161,7 +1053,6 @@ pub fn emit_progress<R: tauri::Runtime>(
 mod tests {
     use crate::config::{Config, DataDirs, NotificationChannelSettings, NotificationSettings};
     use crate::ipc;
-    use crate::memory::CONTENT_CAP_BYTES;
     use serde_json::json;
     use std::collections::BTreeSet;
     use std::fs;
@@ -1488,107 +1379,6 @@ mod tests {
                 "message": "native project unavailable"
             }),
         );
-    }
-
-    #[test]
-    fn memory_payloads_match_panel_wire_schema() {
-        let memory: ipc::MemoryGetResponse = serde_json::from_value(json!({
-            "project": "ExampleProject",
-            "files": {
-                "resources": "Switch 1 = boss phase",
-                "structure": "main.eps: entry point",
-                "conventions": "Use dc_ prefix for counters",
-                "lessons": "Build after eps edits"
-            },
-        }))
-        .unwrap();
-        assert_json(
-            &memory,
-            json!({
-                "project": "ExampleProject",
-                "files": {
-                    "resources": "Switch 1 = boss phase",
-                    "structure": "main.eps: entry point",
-                    "conventions": "Use dc_ prefix for counters",
-                    "lessons": "Build after eps edits"
-                },
-            }),
-        );
-
-        let save: ipc::MemorySaveRequest =
-            serde_json::from_value(json!({ "file": "resources", "content": "Switch 2" })).unwrap();
-        assert_json(
-            &save,
-            json!({
-                "file": "resources",
-                "content": "Switch 2"
-            }),
-        );
-
-        let saved: ipc::MemorySaveResponse =
-            serde_json::from_value(json!({ "file": "resources" })).unwrap();
-        assert_json(&saved, json!({ "file": "resources" }));
-    }
-
-    #[test]
-    fn memory_get_payload_reads_all_files() {
-        let base = unique_temp_dir("memory-get");
-        let (_dirs, handle) = current_project_handle(&base, "ExampleProject");
-        let memory = handle.memory().unwrap();
-        assert!(memory.write("resources", "Switch 1 = boss phase").ok);
-        assert!(memory.write("structure", "main.eps: entry point").ok);
-        assert!(
-            memory
-                .write("conventions", "Use dc_ prefix for counters")
-                .ok
-        );
-        assert!(memory.write("lessons", "Build after eps edits").ok);
-
-        let payload = ipc::memory_get_payload(&handle, "ExampleProject")
-            .expect("memory_get should return the open project's memory");
-
-        assert_eq!(payload.project, "ExampleProject");
-        assert_eq!(payload.files.resources, "Switch 1 = boss phase");
-        assert_eq!(payload.files.structure, "main.eps: entry point");
-        assert_eq!(payload.files.conventions, "Use dc_ prefix for counters");
-        assert_eq!(payload.files.lessons, "Build after eps edits");
-
-        fs::remove_dir_all(base).ok();
-    }
-
-    #[test]
-    fn memory_save_payload_round_trips_without_journal_and_rejects_invalid_requests() {
-        let base = unique_temp_dir("memory-save");
-        let (dirs, handle) = current_project_handle(&base, "ExampleProject");
-        let memory = handle.memory().unwrap();
-        assert!(memory.write("resources", "prior").ok);
-
-        let saved = ipc::memory_save_payload(
-            &handle,
-            "ExampleProject",
-            "resources",
-            "Switch 1 = boss phase",
-        )
-        .expect("memory_save should write a known file for the open project");
-        assert_json(&saved, json!({ "file": "resources" }));
-        assert_eq!(memory.read("resources"), "Switch 1 = boss phase");
-        assert!(
-            fs::read_dir(dirs.journal_dir()).unwrap().next().is_none(),
-            "panel memory_save writes directly and must not create a journal entry"
-        );
-
-        assert!(ipc::memory_get_payload(&handle, "   ").is_err());
-        assert!(ipc::memory_save_payload(&handle, "   ", "resources", "new").is_err());
-        assert!(ipc::memory_save_payload(&handle, "ExampleProject", "unknown", "new").is_err());
-        assert_eq!(memory.read("resources"), "Switch 1 = boss phase");
-
-        let oversize = "x".repeat(CONTENT_CAP_BYTES + 1);
-        assert!(
-            ipc::memory_save_payload(&handle, "ExampleProject", "resources", &oversize).is_err()
-        );
-        assert_eq!(memory.read("resources"), "Switch 1 = boss phase");
-
-        fs::remove_dir_all(base).ok();
     }
 
     #[test]

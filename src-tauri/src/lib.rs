@@ -2,7 +2,7 @@
 //!
 //! Native standalone desktop shell. The Tauri builder hosts the React panel,
 //! native project/runtime services, euddraft generation, map tooling, Codex,
-//! RAG, memory, and typed in-process IPC.
+//! RAG, and typed in-process IPC.
 
 use tauri::path::BaseDirectory;
 use tauri::{Emitter, Manager};
@@ -487,10 +487,10 @@ pub fn run() {
             ));
             let recovery_store = session_store.clone();
 
-            // Each engine reads memory, wiki, project state, and the project
+            // Each engine reads wiki, project state, and the project
             // map from its own session's project handle.
             let config =
-                engine::AgentEngineConfig::new("[project state]\n(unavailable)", None, Vec::new())
+                engine::AgentEngineConfig::new("[project state]\n(unavailable)", Vec::new())
                     .with_project_providers();
 
             // The built-in browser window is process-wide; a project's tabs
@@ -680,8 +680,6 @@ pub fn run() {
             provider_service::provider_logout,
             provider_service::provider_catalog,
             provider_service::provider_defaults_save,
-            ipc::memory_get,
-            ipc::memory_save,
             ipc::workspace_list,
             ipc::workspace_read,
             ipc::workspace_read_bytes,

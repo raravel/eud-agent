@@ -46,30 +46,17 @@
     "reverting": "되돌리는 중",
     "revertingEllipsis": "되돌리는 중…"
   },
-  "memory": {
-    "resources": "리소스",
-    "structure": "구조",
-    "conventions": "컨벤션",
-    "lessons": "교훈",
-    "title": "프로젝트 메모리",
-    "save": "저장",
-    "close": "닫기",
-    "files": "메모리 파일",
-    "openingEditor": "편집기를 여는 중…"
-  },
   "editor": {
     "readOnly": "읽기 전용 파일입니다. 변경은 에이전트에게 요청하세요."
   },
   "sidebar": {
     "files": "파일",
     "datWiki": "DAT 위키",
-    "memory": "메모리",
     "references": "참고 문서",
     "history": "변경 기록",
     "tools": "프로젝트 도구",
     "project": "프로젝트",
     "noProject": "프로젝트 없음",
-    "openingMemory": "메모리를 여는 중…",
     "openingWorkspace": "워크스페이스를 여는 중…",
     "retry": "다시 시도",
     "resize": "프로젝트 사이드바 너비 조절",

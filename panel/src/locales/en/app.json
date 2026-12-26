@@ -130,9 +130,6 @@
     "starcraftPickFailed": "Could not set the StarCraft folder. Select the StarCraft: Remastered installation folder.",
     "soundFailed": "Could not play the notification sound."
   },
-  "memory": {
-    "saved": "Saved the memory."
-  },
   "launcher": {
     "importStateFailed": "Could not check the state of the imported project. Select the project again.",
     "createFailed": "Could not create the native project.",

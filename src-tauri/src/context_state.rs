@@ -18,7 +18,6 @@ pub struct ModelContextCursor {
     #[serde(default, alias = "threadId")]
     pub conversation_key: Option<String>,
     pub epoch: u64,
-    pub memory_sha256: Option<String>,
     pub wiki_sha256: Option<String>,
     /// Hash of the delivered `[project map]` section; absent for sessions
     /// persisted before the section existed, which forces one replacement.
@@ -41,7 +40,6 @@ impl Default for ModelContextCursor {
             provider: legacy_provider(),
             conversation_key: None,
             epoch: 0,
-            memory_sha256: None,
             wiki_sha256: None,
             project_map_sha256: None,
             active_skill_sha256: None,
@@ -104,7 +102,6 @@ impl SessionContextState {
         &mut self,
         static_baseline: &str,
         conversation_key: String,
-        memory: Option<&str>,
         wiki: Option<&str>,
         task_revision: u64,
     ) {
@@ -114,7 +111,6 @@ impl SessionContextState {
                 provider: crate::provider::ProviderId::Codex,
                 conversation_key: Some(conversation_key),
                 epoch: self.instruction_epoch,
-                memory_sha256: section_hash(memory),
                 wiki_sha256: section_hash(wiki),
                 project_map_sha256: None,
                 active_skill_sha256: None,
@@ -141,10 +137,9 @@ pub struct ContextAssembly {
 pub struct ContextAssemblyInput<'a> {
     pub static_baseline: &'a str,
     pub project_state: &'a str,
-    pub project_memory: Option<&'a str>,
     pub wiki_facts: Option<&'a str>,
     /// The `[project map]` section (file listing, spec index); delta-delivered
-    /// like memory so an unchanged tree costs nothing per turn.
+    /// like wiki facts so an unchanged tree costs nothing per turn.
     pub project_map: Option<&'a str>,
     pub reference_context: Option<&'a str>,
     pub task_revision: u64,
@@ -183,7 +178,6 @@ pub fn assemble_context(
         || state.delivered.epoch != state.instruction_epoch
         || state.delivered.provider != input.provider
         || state.delivered.conversation_key.as_deref() != input.current_conversation_key;
-    let memory_hash = section_hash(input.project_memory);
     let wiki_hash = section_hash(input.wiki_facts);
     let project_map_hash = section_hash(input.project_map);
     let active_skill_hash = section_hash(input.active_skill);
@@ -195,9 +189,6 @@ pub fn assemble_context(
         push_nonempty(&mut parts, input.project_state);
         if let Some(map) = normalized(input.project_map) {
             parts.push(map.to_string());
-        }
-        if let Some(memory) = normalized(input.project_memory) {
-            parts.push(memory.to_string());
         }
         if let Some(wiki) = normalized(input.wiki_facts) {
             parts.push(wiki.to_string());
@@ -217,14 +208,6 @@ pub fn assemble_context(
                 state.instruction_epoch,
                 project_map_hash.as_deref(),
                 input.project_map,
-            ));
-        }
-        if state.delivered.memory_sha256 != memory_hash {
-            parts.push(replacement_section(
-                "project memory",
-                state.instruction_epoch,
-                memory_hash.as_deref(),
-                input.project_memory,
             ));
         }
         if state.delivered.wiki_sha256 != wiki_hash {
@@ -276,7 +259,6 @@ pub fn assemble_context(
             provider: input.provider,
             conversation_key: input.current_conversation_key.map(str::to_string),
             epoch: state.instruction_epoch,
-            memory_sha256: memory_hash,
             wiki_sha256: wiki_hash,
             project_map_sha256: project_map_hash,
             active_skill_sha256: active_skill_hash,
@@ -326,7 +308,6 @@ mod tests {
 
     fn input<'a>(
         current_conversation_key: Option<&'a str>,
-        memory: Option<&'a str>,
         wiki: Option<&'a str>,
         task_revision: u64,
         task_delta: Option<&'a str>,
@@ -334,7 +315,6 @@ mod tests {
         ContextAssemblyInput {
             static_baseline: "[static]\nguide",
             project_state: "[project state]\nproject=Sample",
-            project_memory: memory,
             wiki_facts: wiki,
             project_map: None,
             reference_context: Some("[reference context]\nsource hit"),
@@ -356,12 +336,12 @@ mod tests {
     #[test]
     fn cold_start_sends_full_baseline_once_and_omits_empty_reference() {
         let state = initialized();
-        let mut request = input(None, Some("[project memory]\nknown"), None, 0, None);
+        let mut request = input(None, None, 0, None);
         request.reference_context = None;
         let assembled = assemble_context(&state, request).unwrap();
         assert_eq!(assembled.mode, ContextDeliveryMode::Full);
         assert_eq!(assembled.text.matches("[static]").count(), 1);
-        assert!(assembled.text.contains("[project memory]"));
+        assert!(!assembled.text.contains("[project memory]"));
         assert!(!assembled.text.contains("[reference context]"));
         assert!(assembled.text.contains("[active task state]"));
         assert!(assembled.text.ends_with("[user message]\ndo work"));
@@ -370,7 +350,7 @@ mod tests {
     #[test]
     fn active_skill_is_delivered_only_when_selected_and_not_repeated() {
         let mut state = initialized();
-        let mut request = input(Some("thread-1"), None, None, 0, None);
+        let mut request = input(Some("thread-1"), None, 0, None);
         request.active_skill = Some("Follow the selected workflow.");
         let selected = assemble_context(&state, request).unwrap();
         assert!(selected
@@ -378,13 +358,13 @@ mod tests {
             .contains("[active skill]\nFollow the selected workflow.\n\n[user message]"));
         state.delivered = selected.cursor;
 
-        let mut request = input(Some("thread-1"), None, None, 0, None);
+        let mut request = input(Some("thread-1"), None, 0, None);
         request.active_skill = Some("Follow the selected workflow.");
         let repeated = assemble_context(&state, request).unwrap();
         assert!(!repeated.text.contains("[active skill]"));
         state.delivered = repeated.cursor;
 
-        let mut request = input(Some("thread-1"), None, None, 0, None);
+        let mut request = input(Some("thread-1"), None, 0, None);
         request.active_skill = Some("Follow the selected workflow.");
         request.skill_selected = true;
         let selected_again = assemble_context(&state, request).unwrap();
@@ -392,11 +372,11 @@ mod tests {
         state.delivered = selected_again.cursor;
 
         let deactivated =
-            assemble_context(&state, input(Some("thread-1"), None, None, 0, None)).unwrap();
+            assemble_context(&state, input(Some("thread-1"), None, 0, None)).unwrap();
         assert!(!deactivated.text.contains("[active skill]"));
         state.delivered = deactivated.cursor;
 
-        let mut request = input(Some("thread-1"), None, None, 0, None);
+        let mut request = input(Some("thread-1"), None, 0, None);
         request.active_skill = Some("Follow the selected workflow.");
         let reselected = assemble_context(&state, request).unwrap();
         assert!(reselected.text.contains("[active skill]"));
@@ -412,7 +392,7 @@ mod tests {
             (None, Some("[task guidance delta")),
             (None, None),
         ] {
-            let mut request = input(Some("thread-1"), None, None, 0, None);
+            let mut request = input(Some("thread-1"), None, 0, None);
             request.task_guidance = guidance;
             let assembled = assemble_context(&state, request).unwrap();
             if let Some(header) = expected_header {
@@ -432,11 +412,11 @@ mod tests {
     #[test]
     fn undelivered_guidance_is_resent_after_provider_failure() {
         let mut state = initialized();
-        state.delivered = assemble_context(&state, input(Some("thread-1"), None, None, 0, None))
+        state.delivered = assemble_context(&state, input(Some("thread-1"), None, 0, None))
             .unwrap()
             .cursor;
         for _ in 0..2 {
-            let mut request = input(Some("thread-1"), None, None, 0, None);
+            let mut request = input(Some("thread-1"), None, 0, None);
             request.task_guidance = Some("guide-a");
             let assembled = assemble_context(&state, request).unwrap();
             assert!(assembled.text.contains("[task guidance delta"));
@@ -447,10 +427,10 @@ mod tests {
     #[test]
     fn forced_full_context_resends_selected_guidance() {
         let mut state = initialized();
-        let mut request = input(Some("thread-1"), None, None, 0, None);
+        let mut request = input(Some("thread-1"), None, 0, None);
         request.task_guidance = Some("guide-a");
         state.delivered = assemble_context(&state, request).unwrap().cursor;
-        let mut request = input(Some("thread-1"), None, None, 0, None);
+        let mut request = input(Some("thread-1"), None, 0, None);
         request.task_guidance = Some("guide-a");
         request.force_full = true;
         let assembled = assemble_context(&state, request).unwrap();
@@ -467,13 +447,12 @@ mod tests {
     }
 
     #[test]
-    fn unchanged_follow_up_omits_static_memory_wiki_and_task_state() {
+    fn unchanged_follow_up_omits_static_wiki_and_task_state() {
         let mut state = initialized();
         let first = assemble_context(
             &state,
             input(
                 Some("thread-1"),
-                Some("[project memory]\nknown"),
                 Some("[wiki facts]\nknown"),
                 4,
                 None,
@@ -485,7 +464,6 @@ mod tests {
             &state,
             input(
                 Some("thread-1"),
-                Some("[project memory]\nknown"),
                 Some("[wiki facts]\nknown"),
                 4,
                 None,
@@ -501,13 +479,12 @@ mod tests {
     }
 
     #[test]
-    fn changed_memory_wiki_and_task_revision_send_one_replacement_delta() {
+    fn changed_wiki_and_task_revision_send_one_replacement_delta() {
         let mut state = initialized();
         let first = assemble_context(
             &state,
             input(
                 Some("thread-1"),
-                Some("[project memory]\nold"),
                 Some("[wiki facts]\nold"),
                 2,
                 None,
@@ -519,14 +496,12 @@ mod tests {
             &state,
             input(
                 Some("thread-1"),
-                Some("[project memory]\nnew"),
                 Some("[wiki facts]\nnew"),
                 3,
                 Some("[active task state delivery=delta]\nchange"),
             ),
         )
         .unwrap();
-        assert_eq!(follow.text.matches("project memory delta").count(), 1);
         assert_eq!(follow.text.matches("wiki facts delta").count(), 1);
         assert_eq!(
             follow
@@ -542,13 +517,13 @@ mod tests {
         let state = initialized();
         let assembled = assemble_context(
             &state,
-            input(Some("thread-1"), Some("memory"), None, 1, None),
+            input(Some("thread-1"), None, 1, None),
         )
         .unwrap();
         assert_ne!(state.delivered, assembled.cursor);
         let retried = assemble_context(
             &state,
-            input(Some("thread-1"), Some("memory"), None, 1, None),
+            input(Some("thread-1"), None, 1, None),
         )
         .unwrap();
         assert_eq!(retried.mode, ContextDeliveryMode::Full);
@@ -557,19 +532,19 @@ mod tests {
     #[test]
     fn compact_rewind_or_fallback_reset_increments_epoch_and_forces_full() {
         let mut state = initialized();
-        let first = assemble_context(&state, input(Some("thread-1"), None, None, 0, None)).unwrap();
+        let first = assemble_context(&state, input(Some("thread-1"), None, 0, None)).unwrap();
         state.delivered = first.cursor;
         let prior_epoch = state.instruction_epoch;
         state.reset_epoch("[static]\nguide", crate::provider::ProviderId::Codex);
         assert_eq!(state.instruction_epoch, prior_epoch + 1);
-        let after = assemble_context(&state, input(Some("thread-1"), None, None, 0, None)).unwrap();
+        let after = assemble_context(&state, input(Some("thread-1"), None, 0, None)).unwrap();
         assert_eq!(after.mode, ContextDeliveryMode::Full);
     }
 
     #[test]
     fn changed_static_fingerprint_requires_fresh_epoch_cutover() {
         let state = initialized();
-        let mut request = input(Some("thread-1"), None, None, 0, None);
+        let mut request = input(Some("thread-1"), None, 0, None);
         request.static_baseline = "[static]\nchanged";
         assert_eq!(
             assemble_context(&state, request).unwrap_err(),
@@ -583,13 +558,12 @@ mod tests {
         state.adopt_legacy_thread(
             "[static]\nguide",
             "thread-1".to_string(),
-            Some("memory"),
             None,
             0,
         );
         let assembled = assemble_context(
             &state,
-            input(Some("thread-1"), Some("memory"), None, 0, None),
+            input(Some("thread-1"), None, 0, None),
         )
         .unwrap();
         assert_eq!(assembled.mode, ContextDeliveryMode::Delta);

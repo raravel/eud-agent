@@ -197,7 +197,6 @@ import {
   type EuddraftSettings,
   type DatWikiSchema,
   type SoundPanelList,
-  type MemoryFile,
   type MentionSearchRequest,
   type ProjectBuildReport,
   type ProviderId,
@@ -532,9 +531,6 @@ function syncProjectState(target: PanelStore, source: PanelStore): void {
   target.applyList({ files: state.hasProject ? state.files : undefined });
   target.projectAvailabilityChanged(state.projectAvailable);
   if (state.rag !== "unknown") target.ragWarmupChanged(state.rag);
-  if (state.memory) {
-    target.memoryReceived(state.memory.project, state.memory.files);
-  }
   if (state.wikiData) {
     target.wikiReceived(state.wikiData.version, state.wikiData.entries);
   }
@@ -1443,13 +1439,6 @@ export default function App() {
           forEveryStore((target) =>
             target.applyList({ files: msg.files, error: msg.error }),
           );
-          break;
-        case "memory":
-          forEveryStore((target) => target.memoryReceived(msg.project, msg.files));
-          break;
-        case "memory_saved":
-          forEveryStore((target) => target.memorySaved(msg.file));
-          projectStore.log("ok", i18n.t("app.memory.saved"));
           break;
         case "wiki":
           forEveryStore((target) =>
@@ -3928,18 +3917,13 @@ export default function App() {
         await handleWorkspaceRefresh();
         return;
       }
-      if (tab === "memory") {
-        projectStore.memoryOpened();
-        await clientRef.current?.send({ type: "memory_get" });
-        return;
-      }
       if (tab === "sound") {
         await loadSounds();
         return;
       }
       if (tab === "wiki") await loadDatWikiSchema();
     },
-    [handleWorkspaceRefresh, loadDatWikiSchema, loadSounds, projectStore],
+    [handleWorkspaceRefresh, loadDatWikiSchema, loadSounds],
   );
 
   const handleProjectPanelToggle = useCallback(() => {
@@ -3964,7 +3948,7 @@ export default function App() {
       setSoundTabOpen(false);
       if (!projectIdentity) return;
       // The file tree is the default project tab, so its data loads with the
-      // project; the wiki/memory ledgers load on first tab selection.
+      // project; the wiki ledger loads on first tab selection.
       void handleWorkspaceRefresh();
     },
   );
@@ -3993,23 +3977,6 @@ export default function App() {
       toast.error(i18n.t("app.mapWindow.propertiesFailed"));
     });
   }, []);
-
-  const handleMemorySave = useCallback(
-    async ({ file, content }: { file: MemoryFile; content: string }) => {
-      const sent = await clientRef.current?.send({
-        type: "memory_save",
-        file,
-        content,
-      });
-      if (sent) {
-        projectStore.memorySaveSent(file);
-        for (const slot of sessionsRef.current.values()) {
-          slot.store.memorySaveSent(file);
-        }
-      }
-    },
-    [projectStore],
-  );
 
   const rag = ragState === "idle" ? undefined : { state: ragState, elapsedSec: ragElapsedSec };
 
@@ -4913,7 +4880,6 @@ export default function App() {
         sounds={sounds}
         soundsLoading={soundsLoading}
         soundsError={soundsError}
-        memory={projectState.memory}
         workspace={workspaceData}
         workspaceSelectedPath={
           activeCenterTab !== "chat" &&
@@ -4930,9 +4896,6 @@ export default function App() {
         onDatWikiOpen={openDatWikiTab}
         onSoundsRefresh={() => void loadSounds()}
         onSoundOpen={openSoundTab}
-        onMemoryTabSelected={projectStore.memoryTabSelected}
-        onMemoryEdited={projectStore.memoryEdited}
-        onMemorySave={handleMemorySave}
         onWorkspaceSelect={openDocumentTab}
         onWorkspaceSearch={handleWorkspaceSearch}
         onWorkspaceRefresh={handleWorkspaceRefresh}

@@ -2384,7 +2384,7 @@ describe("App project tools sidebar", () => {
       await screen.findByRole("complementary", { name: "프로젝트 도구" }),
     ).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "DAT 위키" })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "메모리" })).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "메모리" })).not.toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "파일" })).toBeInTheDocument();
     expect(
       within(screen.getByRole("complementary", { name: "프로젝트 도구" })).queryByRole(

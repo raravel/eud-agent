@@ -1,11 +1,6 @@
-//! Per-project memory store.
-//!
-//! Live memory is rooted at `<native project>/.eud-agent/memory`.  The
-//! `new` constructor remains only for explicit legacy fixtures/import lookup;
-//! normal callers use `for_project` or `current`.
+//! Legacy project data import and shared storage for the wiki.
 
-use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
+use serde_json::Value;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -14,23 +9,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::wiki::Ledger;
 
-/// The four codex/panel-editable markdown files, in render order.
-pub const MEMORY_FILES: [&str; 4] = ["resources", "structure", "conventions", "lessons"];
+const MEMORY_FILES: [&str; 4] = ["resources", "structure", "conventions", "lessons"];
 
-/// Per-file write cap, in UTF-8 bytes (over-budget writes are rejected).
-pub const CONTENT_CAP_BYTES: usize = 8192;
-
-/// Rendered `[project memory]` section cap, in characters.
-pub const SECTION_CAP_CHARS: usize = 40000;
-
-/// Suffix appended to the `## structure` heading when the LIST hash drifted.
-pub const STALE_SUFFIX: &str = "(may be outdated — project files changed since last memory update)";
-
-/// Rendered body when the store is disabled or unreadable.
-pub const NO_MEMORY: &str = "(no project memory)";
-
-/// Marker appended after section-cap truncation.
-pub const TRUNCATED_MARKER: &str = "memory section truncated";
+const CONTENT_CAP_BYTES: usize = 8192;
 const IMPORT_META_CAP_BYTES: usize = 64 * 1024;
 const IMPORT_WIKI_CAP_BYTES: usize = 4 * 1024 * 1024;
 
@@ -659,6 +640,7 @@ pub(crate) fn validate_existing_components(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 fn safe_regular_file(path: &Path) -> bool {
     if let Some(parent) = path.parent() {
         if validate_existing_components(parent).is_err() {
@@ -709,13 +691,7 @@ fn invalid_source(message: &str) -> io::Error {
 
 const META_FILE: &str = "meta.json";
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-const INSTRUCTION_BLOCK: &str = concat!(
-    "This is accepted durable project memory: resource allocations, file roles, ",
-    "naming/trigger conventions, and user corrections. Treat it as context, but ",
-    "do not edit it during foreground implementation. The post-acceptance harness ",
-    "synchronizes non-derivable durable facts after code approval."
-);
-
+#[cfg(test)]
 /// Outcome of a [`ProjectMemory::write`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WriteResult {
@@ -723,6 +699,7 @@ pub struct WriteResult {
     pub reason: String,
 }
 
+#[cfg(test)]
 impl WriteResult {
     fn ok() -> Self {
         Self {
@@ -761,13 +738,6 @@ pub fn sanitize_project_name(name: &str) -> String {
     cleaned.trim_end_matches(['.', ' ']).to_string()
 }
 
-/// Return the sha256 hex digest of a bridge LIST reply.
-pub fn list_hash(list_reply: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(list_reply.as_bytes());
-    hex_lower(&hasher.finalize())
-}
-
 #[derive(Debug, Clone)]
 pub struct ProjectMemory {
     memory_root: PathBuf,
@@ -777,8 +747,7 @@ pub struct ProjectMemory {
 }
 
 impl ProjectMemory {
-    /// Construct an explicit legacy lookup store. Live callers must use
-    /// [`ProjectMemory::for_project`] or [`ProjectMemory::current`].
+    #[cfg(test)]
     pub fn new(memory_root: impl Into<PathBuf>, project_name: impl Into<String>) -> Self {
         let project_name = project_name.into();
         let sanitized = sanitize_project_name(&project_name);
@@ -796,16 +765,6 @@ impl ProjectMemory {
             memory_root: project.root().join(".eud-agent").join("memory"),
             project_name: project.manifest().name.clone(),
             sanitized: sanitize_project_name(&project.manifest().name),
-            local_store: true,
-        }
-    }
-
-    /// Disabled provider used when no project can be resolved.
-    pub fn disabled() -> Self {
-        Self {
-            memory_root: PathBuf::new(),
-            project_name: String::new(),
-            sanitized: String::new(),
             local_store: true,
         }
     }
@@ -829,6 +788,7 @@ impl ProjectMemory {
     pub fn project_name(&self) -> &str {
         &self.project_name
     }
+    #[cfg(test)]
     /// Return a markdown file's content, or `""` when absent/disabled/unreadable.
     ///
     /// A read never creates the store dir and never errors.
@@ -842,6 +802,7 @@ impl ProjectMemory {
         fs::read_to_string(path).unwrap_or_default()
     }
 
+    #[cfg(test)]
     /// Atomically write a markdown file (full replacement); return the outcome.
     ///
     /// Rejected writes do not touch disk when disabled, `name` is unknown, or `content`
@@ -871,100 +832,10 @@ impl ProjectMemory {
         }
     }
 
-    /// Return `meta.json` as an object, or `{}` when absent/disabled/malformed.
-    pub fn read_meta(&self) -> Map<String, Value> {
-        let Some(path) = self.meta_path() else {
-            return Map::new();
-        };
-        if !safe_regular_file(&path) {
-            return Map::new();
-        }
-        let Ok(bytes) = fs::read(path) else {
-            return Map::new();
-        };
-        match serde_json::from_slice::<Value>(&bytes) {
-            Ok(Value::Object(meta)) => meta,
-            _ => Map::new(),
-        }
-    }
-
-    /// Atomically write `meta.json` (UTF-8 no BOM); no-op when disabled.
-    pub fn write_meta(&self, meta: &Map<String, Value>) -> anyhow::Result<()> {
-        let Some(path) = self.meta_path() else {
-            return Ok(());
-        };
-        let bytes = serde_json::to_vec_pretty(meta)?;
-        write_atomic_bytes(&path, &bytes)?;
-        Ok(())
-    }
-
-    /// Record the current LIST reply's hash and an epoch-second timestamp in `meta.json`.
-    pub fn update_list_hash(&self, list_reply: &str) -> anyhow::Result<()> {
-        let mut meta = self.read_meta();
-        meta.insert("version".to_string(), Value::from(1));
-        meta.insert("list_hash".to_string(), Value::from(list_hash(list_reply)));
-        meta.insert("list_hash_ts".to_string(), Value::from(epoch_seconds()));
-        self.write_meta(&meta)
-    }
-
-    /// True when the stored `list_hash` differs from the current LIST reply.
-    ///
-    /// A store with no recorded hash is treated as stale.
-    pub fn is_stale(&self, list_reply: &str) -> bool {
-        let meta = self.read_meta();
-        match meta.get("list_hash").and_then(Value::as_str) {
-            Some(stored) => stored != list_hash(list_reply),
-            None => true,
-        }
-    }
-
-    /// Build the `[project memory]` prompt section.
-    pub fn render_section(&self, list_reply: Option<&str>) -> String {
-        if !self.enabled() {
-            return no_memory_section();
-        }
-
-        match self.render_enabled(list_reply) {
-            Ok(section) => section,
-            Err(_) => no_memory_section(),
-        }
-    }
-
-    fn render_enabled(&self, list_reply: Option<&str>) -> anyhow::Result<String> {
-        let mut files = Vec::with_capacity(MEMORY_FILES.len());
-        for name in MEMORY_FILES {
-            files.push((name, self.read_for_render(name)?));
-        }
-
-        let stale = list_reply.is_some_and(|reply| self.is_stale(reply));
-        let mut body_parts = vec![INSTRUCTION_BLOCK.to_string()];
-        body_parts.extend(render_file_blocks(&files, stale, None));
-
-        let section = section_from_parts(&body_parts);
-        if section.chars().count() <= SECTION_CAP_CHARS {
-            return Ok(section);
-        }
-
-        Ok(render_with_truncated_lessons(&files, stale))
-    }
-
-    fn read_for_render(&self, name: &str) -> anyhow::Result<String> {
-        let Some(path) = self.file_path(name) else {
-            return Ok(String::new());
-        };
-        if !safe_regular_file(&path) {
-            return Ok(String::new());
-        }
-        Ok(fs::read_to_string(path)?)
-    }
-
+    #[cfg(test)]
     fn file_path(&self, name: &str) -> Option<PathBuf> {
         self.store_dir()
             .map(|store| store.join(format!("{name}.md")))
-    }
-
-    fn meta_path(&self) -> Option<PathBuf> {
-        self.store_dir().map(|store| store.join(META_FILE))
     }
 }
 
@@ -1058,114 +929,10 @@ fn tmp_path(path: &Path) -> PathBuf {
     path.with_file_name(format!("{file_name}.{pid}.{nanos}.{seq}.tmp"))
 }
 
-fn render_file_blocks(
-    files: &[(&str, String)],
-    stale: bool,
-    lessons_override: Option<&str>,
-) -> Vec<String> {
-    let mut blocks = Vec::new();
-    for (name, body) in files {
-        let body = if *name == "lessons" {
-            lessons_override.unwrap_or(body.trim())
-        } else {
-            body.trim()
-        };
-        if body.is_empty() {
-            continue;
-        }
-
-        let mut heading = format!("## {name}");
-        if *name == "structure" && stale {
-            heading = format!("{heading} {STALE_SUFFIX}");
-        }
-        blocks.push(format!("{heading}\n{body}"));
-    }
-    blocks
-}
-
-fn render_with_truncated_lessons(files: &[(&str, String)], stale: bool) -> String {
-    let mut fixed_parts = vec![INSTRUCTION_BLOCK.to_string()];
-    for (name, body) in files {
-        if *name == "lessons" {
-            continue;
-        }
-        let body = body.trim();
-        if body.is_empty() {
-            continue;
-        }
-
-        let mut heading = format!("## {name}");
-        if *name == "structure" && stale {
-            heading = format!("{heading} {STALE_SUFFIX}");
-        }
-        fixed_parts.push(format!("{heading}\n{body}"));
-    }
-
-    let lessons_body = files
-        .iter()
-        .find_map(|(name, body)| {
-            if *name == "lessons" {
-                Some(body.trim())
-            } else {
-                None
-            }
-        })
-        .unwrap_or("");
-
-    let frame_parts = [
-        fixed_parts.clone(),
-        vec!["## lessons\n".to_string(), TRUNCATED_MARKER.to_string()],
-    ]
-    .concat();
-    let frame_len = section_from_parts(&frame_parts).chars().count();
-    let budget = SECTION_CAP_CHARS.saturating_sub(frame_len);
-    let head = take_chars(lessons_body, budget);
-
-    let mut parts = fixed_parts;
-    if !head.is_empty() {
-        parts.push(format!("## lessons\n{head}"));
-    }
-    parts.push(TRUNCATED_MARKER.to_string());
-
-    clamp_chars(&section_from_parts(&parts), SECTION_CAP_CHARS)
-}
-
-fn section_from_parts(parts: &[String]) -> String {
-    format!("[project memory]\n{}", parts.join("\n\n"))
-}
-
-fn no_memory_section() -> String {
-    format!("[project memory]\n{NO_MEMORY}")
-}
-
-fn take_chars(s: &str, limit: usize) -> String {
-    s.chars().take(limit).collect()
-}
-
-fn clamp_chars(s: &str, limit: usize) -> String {
-    s.chars().take(limit).collect()
-}
-
-fn epoch_seconds() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
-
-fn hex_lower(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        s.push_str(&format!("{b:02x}"));
-    }
-    s
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::DataDirs;
-    use serde_json::json;
 
     fn unique_temp_dir(tag: &str) -> PathBuf {
         let nanos = SystemTime::now()
@@ -1181,22 +948,6 @@ mod tests {
         let base = unique_temp_dir(tag);
         let dirs = DataDirs::from_bases(&base.join("roaming"), &base.join("local"));
         (base, dirs.memory_dir())
-    }
-
-    #[test]
-    fn write_then_read_round_trips_under_memory_root() {
-        let (base, root) = memory_root("round-trip");
-        let memory = ProjectMemory::new(root.clone(), "My<Project>");
-
-        let result = memory.write("resources", "Switch 12 = boss phase");
-
-        assert!(result.ok, "{result:?}");
-        assert_eq!(memory.read("resources"), "Switch 12 = boss phase");
-        assert_eq!(
-            fs::read_to_string(root.join("My_Project_").join("resources.md")).unwrap(),
-            "Switch 12 = boss phase"
-        );
-        fs::remove_dir_all(base).ok();
     }
 
     /// A scanner's handle on a file the app just wrote makes Windows refuse the
@@ -1281,34 +1032,6 @@ mod tests {
     }
 
     #[test]
-    fn write_rejects_over_cap_and_unknown_name_without_touching_prior_content() {
-        let (base, root) = memory_root("rejects");
-        let memory = ProjectMemory::new(root, "Project");
-        assert!(memory.write("lessons", "prior").ok);
-
-        let over = "x".repeat(CONTENT_CAP_BYTES + 1);
-        let result = memory.write("lessons", &over);
-        assert!(!result.ok);
-        assert_eq!(
-            result.reason,
-            format!(
-                "content is {} bytes, over the {CONTENT_CAP_BYTES}-byte budget; condense it.",
-                CONTENT_CAP_BYTES + 1
-            )
-        );
-        assert_eq!(memory.read("lessons"), "prior");
-
-        let result = memory.write("unknown", "new");
-        assert!(!result.ok);
-        assert_eq!(
-            result.reason,
-            "unknown memory file 'unknown'; expected one of resources, structure, conventions, lessons"
-        );
-        assert_eq!(memory.read("lessons"), "prior");
-        fs::remove_dir_all(base).ok();
-    }
-
-    #[test]
     fn sanitize_invalid_chars_trailing_dots_and_disabled_empty_names() {
         assert_eq!(sanitize_project_name(r#"a<>:"/\|?*b"#), "a_________b");
         assert_eq!(sanitize_project_name("inner. dot .  "), "inner. dot");
@@ -1324,10 +1047,6 @@ mod tests {
         let result = memory.write("resources", "content");
         assert!(!result.ok);
         assert_eq!(result.reason, "no project is open; memory is disabled");
-        assert_eq!(
-            memory.render_section(None),
-            "[project memory]\n(no project memory)"
-        );
         assert!(
             !root.exists(),
             "disabled store must not create the memory root"
@@ -1335,80 +1054,6 @@ mod tests {
         fs::remove_dir_all(base).ok();
     }
 
-    #[test]
-    fn meta_write_read_and_staleness() {
-        let (base, root) = memory_root("meta");
-        let memory = ProjectMemory::new(root, "Project");
-
-        assert!(memory.is_stale("LIST a"));
-
-        let mut meta = Map::new();
-        meta.insert("custom".to_string(), json!("kept"));
-        memory.write_meta(&meta).unwrap();
-        assert_eq!(memory.read_meta().get("custom"), Some(&json!("kept")));
-
-        memory.update_list_hash("LIST a").unwrap();
-        assert!(!memory.is_stale("LIST a"));
-        assert!(memory.is_stale("LIST b"));
-        assert_eq!(memory.read_meta().get("version"), Some(&json!(1)));
-        assert_eq!(
-            memory.read_meta().get("list_hash"),
-            Some(&json!(list_hash("LIST a")))
-        );
-        fs::remove_dir_all(base).ok();
-    }
-
-    #[test]
-    fn render_section_disabled_and_enabled_order_staleness() {
-        let (base, root) = memory_root("render");
-        let disabled = ProjectMemory::new(root.clone(), "");
-        assert_eq!(
-            disabled.render_section(None),
-            "[project memory]\n(no project memory)"
-        );
-
-        let memory = ProjectMemory::new(root, "Project");
-        assert!(memory.write("resources", "res").ok);
-        assert!(memory.write("structure", "struct").ok);
-        assert!(memory.write("conventions", "conv").ok);
-        assert!(memory.write("lessons", "").ok);
-        memory.update_list_hash("LIST old").unwrap();
-
-        let section = memory.render_section(Some("LIST new"));
-        let resources = section.find("## resources\nres").unwrap();
-        let structure = section
-            .find(&format!("## structure {STALE_SUFFIX}\nstruct"))
-            .unwrap();
-        let conventions = section.find("## conventions\nconv").unwrap();
-
-        assert!(resources < structure);
-        assert!(structure < conventions);
-        assert!(!section.contains("## lessons"));
-        fs::remove_dir_all(base).ok();
-    }
-
-    #[test]
-    fn render_truncation_tail_truncates_lessons() {
-        let (base, root) = memory_root("truncate");
-        let memory = ProjectMemory::new(root, "Project");
-        assert!(memory.write("resources", "res").ok);
-
-        let store = memory.store_dir().unwrap();
-        fs::create_dir_all(&store).unwrap();
-        fs::write(
-            store.join("lessons.md"),
-            "L".repeat(SECTION_CAP_CHARS + 1000),
-        )
-        .unwrap();
-
-        let section = memory.render_section(None);
-        assert!(section.chars().count() <= SECTION_CAP_CHARS);
-        assert!(section.contains(TRUNCATED_MARKER));
-        assert!(section.contains("## lessons\n"));
-        assert!(section.contains(&"L".repeat(100)));
-        assert!(!section.contains(&"L".repeat(SECTION_CAP_CHARS)));
-        fs::remove_dir_all(base).ok();
-    }
     fn native_fixture(base: &Path, name: &str) -> crate::native_project::NativeProject {
         use crate::native_project::{
             NativeProject, ProjectManifest, ProjectSettings, PROJECT_SCHEMA_VERSION,

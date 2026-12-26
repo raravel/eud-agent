@@ -274,7 +274,7 @@ pub(super) fn selected_task_guidance(context: &[&str]) -> Option<String> {
         let text = text.to_lowercase();
         // Code names select the guide from any context (sources named in a mention, the
         // task state, a replayed transcript); everyday words only from the request itself,
-        // because project memory mentions text all the time.
+        // because project state mentions text all the time.
         text_output |= [
             "printat",
             "printfat",
@@ -412,7 +412,7 @@ mod tests {
         let selected =
             selected_task_guidance(&["계속", "[transcript]\nsrc/ui.eps: eprintf(\"x\")"]).unwrap();
         assert!(selected.lines().any(|line| line == "[text output]"));
-        // Everyday words in project memory alone do not select it.
+        // Everyday words in project state alone do not select it.
         assert!(selected_task_guidance(&["계속", "메모: 안내 문구는 짧게"]).is_none());
         assert!(selected_task_guidance(&["유닛 체력을 두 배로"]).is_none());
     }
@@ -452,7 +452,7 @@ mod tests {
             assert!(has_section(&worker_prompt_baseline(profile)), "{profile:?}");
         }
         assert!(has_section(&crate::engine::build_map_system_prompt(
-            "", None
+            ""
         )));
     }
 
