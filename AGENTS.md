@@ -13,6 +13,13 @@ Prioritize these files when they exist:
 - features/
 <!-- hivemind:end -->
 
+## AI engineering roadmap (2026-12-26)
+
+For eud-agent AI engineering, harness, or Task State Compiler discussions, read
+[the saved assessment](hivemind/docs/features/ai-engineering-roadmap.md).
+Keep session checkpoints. Start with repeatable EUD evaluations, then improve
+completion checks and state updates. These are proposals, not completed changes.
+
 <!-- graft:start -->
 ## Graft — repo context graph
 
