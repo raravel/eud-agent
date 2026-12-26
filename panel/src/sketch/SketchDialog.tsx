@@ -1,45 +1,39 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { Group, IText } from "fabric";
+import { IText } from "fabric";
 import {
-  AlignStartHorizontal, AlignStartVertical, ArrowLeftRight, ArrowUpRight, BringToFront,
-  Check, Circle, CircleDot, Copy, Diamond, Eraser, Focus, Group as GroupIcon, Hand,
-  Highlighter, ImagePlus, Map, MessageSquare, Minus, MousePointer2, Paperclip,
-  Pen, Plus, Redo2, SendToBack, Spline, Square, SquareRoundCorner, Trash2, Triangle,
-  Type, Undo2, Ungroup, X, type LucideIcon,
+  Check, FilePlus2, Focus, ImagePlus, Map, Minus, PencilRuler, Plus, Redo2, Undo2, X,
 } from "lucide-react";
-import { Drawing, tools, type Tool } from "./drawing";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Separator } from "@/components/ui/separator";
+import { Spinner } from "@/components/ui/spinner";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { cellsToRows, selectionBounds } from "@/map/selectionMask";
+import { Drawing } from "./drawing";
 import { blank, layerNames, sketchStore, type Region, type SketchMap } from "./model";
 import { savedMap, mapSheet } from "./maps";
 import { LayerPicker, MapPicker } from "./MapPicker";
-import { cellsToRows, selectionBounds } from "@/map/selectionMask";
+import { DrawingTools, GridOptions, IconButton, Properties, shortcuts } from "./SketchControls";
 import type { SketchResult } from "./SketchButton";
-import "./sketch.css";
 
-const icons: Record<Tool, LucideIcon> = {
-  select: MousePointer2, pan: Hand, pen: Pen, marker: Highlighter, eraser: Eraser,
-  line: Minus, curve: Spline, arrow: ArrowUpRight, both: ArrowLeftRight, rectangle: Square,
-  rounded: SquareRoundCorner, ellipse: Circle, triangle: Triangle, diamond: Diamond,
-  text: Type, bubble: MessageSquare, number: CircleDot,
-};
-const shortcuts: Record<string, Tool> = {
-  v: "select", h: "pan", p: "pen", e: "eraser", r: "rectangle", o: "ellipse", a: "arrow", t: "text",
-};
-const colors = ["#e83f52", "#f97316", "#facc15", "#16a34a", "#1285ed", "#9333ea", "#18181b", "#ffffff"];
-
-export default function SketchDialog({ sourceId, map, fromEditor, prompt, setPrompt, disabled, save, close }: {
+export default function SketchDialog({ sourceId, map, fromEditor, disabled, save, close, focusComposer }: {
+  focusComposer: () => void;
   sourceId?: string;
   map?: SketchMap;
   fromEditor?: boolean;
-  prompt: string;
-  setPrompt: (text: string) => void;
   disabled: boolean;
   save: (result: SketchResult) => Promise<void>;
   close: () => void;
 }) {
   const { t } = useTranslation();
-  const dialog = useRef<HTMLDialogElement>(null);
-  const host = useRef<HTMLDivElement>(null);
+  const [target, setTarget] = useState<HTMLDivElement | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const [board, setBoard] = useState<Drawing>();
   const [source, setSource] = useState(map);
@@ -51,7 +45,6 @@ export default function SketchDialog({ sourceId, map, fromEditor, prompt, setPro
   const [confirm, setConfirm] = useState(false);
   const [initial] = useState({ sourceId, map, fromEditor });
   const region = board?.sheet.region;
-  const selected = board?.canvas.getActiveObjects() ?? [];
   const locked = busy || board?.loading;
 
   async function run(action: () => Promise<void>, mapAction = false) {
@@ -65,9 +58,7 @@ export default function SketchDialog({ sourceId, map, fromEditor, prompt, setPro
   }
 
   useEffect(() => {
-    const modal = dialog.current!;
-    modal.showModal();
-    const target = host.current!;
+    if (!target) return;
     const element = document.createElement("canvas");
     target.replaceChildren(element);
     const drawing = new Drawing(element, target, () => refresh((n) => n + 1), setCursor);
@@ -95,8 +86,8 @@ export default function SketchDialog({ sourceId, map, fromEditor, prompt, setPro
         }, true);
       } else setPicker(true);
     }
-    return () => { live = false; drawing.dispose(); modal.close(); };
-  }, [initial]);
+    return () => { live = false; drawing.dispose(); };
+  }, [initial, target]);
 
   function pick(region: Region, preserve = false) {
     void run(async () => {
@@ -120,10 +111,10 @@ export default function SketchDialog({ sourceId, map, fromEditor, prompt, setPro
     else close();
   }
 
-  function keydown(e: KeyboardEvent<HTMLDialogElement>) {
+  function keydown(e: KeyboardEvent<HTMLDivElement>) {
     e.stopPropagation();
     const target = e.target as HTMLElement;
-    if (!board || locked || picker || target.matches("input, textarea, select") || e.nativeEvent.isComposing) return;
+    if (!board || locked || picker || confirm || target.closest("input, textarea, [data-slot=popover-content], [role=slider]") || e.nativeEvent.isComposing) return;
     const key = e.key.toLowerCase();
     if (e.ctrlKey || e.metaKey) {
       if (key === "z" || key === "y") void run(() => board.history(key === "y" || e.shiftKey));
@@ -137,128 +128,121 @@ export default function SketchDialog({ sourceId, map, fromEditor, prompt, setPro
     e.preventDefault();
   }
 
-  function iconButton(name: string, Icon: LucideIcon, click: () => void, off = false, active?: boolean) {
-    const shortcut = Object.keys(shortcuts).find((key) => shortcuts[key] === name);
-    const label = t("sketch." + name);
-    return <button key={name} aria-pressed={active} title={label + (shortcut ? " (" + shortcut.toUpperCase() + ")" : "")}
-      aria-label={label} disabled={off || locked} onClick={click}><Icon /></button>;
+  async function finish() {
+    if (!board) return;
+    const text = board.canvas.getActiveObject();
+    if (text instanceof IText) text.exitEditing();
+    await save(await board.export());
   }
 
-  const active = board?.canvas.getActiveObject();
-  const style = board?.style;
-  return <dialog ref={dialog} className="sk-dialog" aria-label={t("sketch.title")}
-    onKeyDown={keydown} onCancel={(e) => { e.preventDefault(); dismiss(); }}
-    onPaste={(e) => {
-      e.stopPropagation();
-      const file = Array.from(e.clipboardData.files).find((f) => f.type.startsWith("image/"));
-      if (file && !picker) { e.preventDefault(); image(file); }
-    }}
-    onDragOver={(e) => { e.preventDefault(); e.stopPropagation(); }}
-    onDrop={(e) => {
-      e.preventDefault(); e.stopPropagation();
-      if (!picker) image(Array.from(e.dataTransfer.files).find((f) => f.type.startsWith("image/")));
-    }}>
-    <header>
-      <strong>{t(picker ? "sketch.map" : "sketch.title")}</strong>
-      {!picker && board && <>
-        <button disabled={locked} onClick={() => void run(async () => {
-          setSource(map ?? await savedMap());
-          setPicker(true);
-        }, true)}><Map />{t("sketch.map")}</button>
-        <button disabled={locked} title="Ctrl+V" onClick={() => input.current?.click()}>
-          <ImagePlus />{t("sketch.image")}
-        </button>
-        <input type="file" hidden ref={input} accept="image/png,image/jpeg,image/webp,image/gif"
-          onChange={(e) => { image(e.target.files?.[0]); e.target.value = ""; }} />
-        <button disabled={locked} onClick={() => void run(() => board.background(blank))}>{t("sketch.blank")}</button>
-        {iconButton("undo", Undo2, () => void run(() => board.history()), board.past.length < 2)}
-        {iconButton("redo", Redo2, () => void run(() => board.history(true)), !board.future.length)}
-      </>}
-      <div className="flex-1" />
-      {locked && <span role="status">{t("sketch.loading")}</span>}
-      {iconButton("close", X, dismiss)}
-    </header>
-    {error && <div className="sk-alert" role="alert">{error}<button onClick={() => setError("")}><X /></button></div>}
-    {confirm && <div className="sk-alert">
-      {t("sketch.discard")}
-      <button onClick={() => setConfirm(false)}>{t("sketch.continue")}</button>
-      <button onClick={close}>{t("sketch.close")}</button>
-    </div>}
-    {picker && source && <MapPicker map={source} onPick={pick} busy={busy} cancel={dismiss} />}
-    <div className="sk-editor" hidden={picker}>
-      {board && <div className="sk-tools">
-        {tools.map((name) => iconButton(name, icons[name], () => board.use(name), false, board.tool === name))}
-      </div>}
-      <div className="sk-work">
-        {board && style && <aside>
-          <strong>{t("sketch." + board.tool)}</strong>
-          <div className="sk-colors">
-            {colors.map((color) => <button key={color} aria-label={color}
-              style={{ backgroundColor: color }} aria-pressed={style.color === color}
-              onClick={() => board.styleChange({ color })} />)}
-          </div>
-          <label>{t("sketch.color")}<input type="color" value={style.color}
-            onChange={(e) => board.styleChange({ color: e.target.value })} /></label>
-          {(["width", "opacity", "size"] as const).map((key) => (
-            <label className="sk-slider" key={key}>{t("sketch." + key)}
-              <span>{key === "opacity" ? Math.round(style.opacity * 100) + "%" : style[key]}</span>
-              <input type="range" min={key === "opacity" ? .1 : key === "size" ? 10 : 1}
-                max={key === "opacity" ? 1 : key === "size" ? 96 : 24}
-                step={key === "opacity" ? .05 : 1} value={style[key]}
-                onChange={(e) => board.styleChange({ [key]: Number(e.target.value) })} />
-            </label>
-          ))}
-          {(["fill", "dash"] as const).map((key) => <label key={key}>
-            <input type="checkbox" checked={style[key]} onChange={() => board.styleChange({ [key]: !style[key] })} />
-            {t("sketch." + key)}</label>)}
-          {!!selected.length && <div className="sk-actions">
-            {iconButton("copy", Copy, () => void board.action("copy"))}
-            {iconButton("delete", Trash2, () => void board.action("delete"))}
-            {iconButton("front", BringToFront, () => void board.action("front"))}
-            {iconButton("backward", SendToBack, () => void board.action("back"))}
-            {selected.length > 1 && <>
-              {iconButton("group", GroupIcon, () => void board.action("group"))}
-              {iconButton("alignX", AlignStartVertical, () => void board.action("alignX"))}
-              {iconButton("alignY", AlignStartHorizontal, () => void board.action("alignY"))}
+  return (
+    <TooltipProvider delayDuration={300}>
+      <Dialog open onOpenChange={(open) => { if (!open) dismiss(); }}>
+        <DialogContent showCloseButton={false}
+          className="flex h-[96dvh] max-h-[1200px] w-[97vw] max-w-none flex-col gap-0 overflow-hidden rounded-xl p-0 motion-reduce:animate-none sm:max-w-[1680px]"
+          onKeyDown={keydown}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus();
+          }}
+          onCloseAutoFocus={(event) => { event.preventDefault(); focusComposer(); }}
+          onPaste={(event) => {
+            event.stopPropagation();
+            const file = Array.from(event.clipboardData.files).find((f) => f.type.startsWith("image/"));
+            if (file && !picker) { event.preventDefault(); image(file); }
+          }}
+          onDragOver={(event) => { event.preventDefault(); event.stopPropagation(); }}
+          onDrop={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!picker) image(Array.from(event.dataTransfer.files).find((f) => f.type.startsWith("image/")));
+          }}
+        >
+          <DialogDescription className="sr-only">{t(picker ? "sketch.drag" : "sketch.hint")}</DialogDescription>
+          {error && (
+            <Alert variant="destructive" className="flex items-center justify-between rounded-none py-1">
+              <AlertDescription>{error}</AlertDescription>
+              <IconButton name="close" icon={X} onClick={() => setError("")} />
+            </Alert>
+          )}
+          {picker && source && <MapPicker map={source} onPick={pick} busy={busy} cancel={dismiss} />}
+          <div className={picker ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
+            <header className="flex flex-wrap items-center gap-1 border-b px-3 py-2">
+              {!picker && <DialogTitle className="mr-2 flex items-center gap-2 text-sm font-semibold">
+                <PencilRuler className="size-4 text-primary" />
+                <span className="hidden sm:inline">{t("sketch.title")}</span>
+                <span className="sr-only sm:hidden">{t("sketch.title")}</span>
+              </DialogTitle>}
+              <Separator orientation="vertical" className="mr-1 data-[orientation=vertical]:h-5" />
+              <Button size="sm" variant="secondary" disabled={locked || !board}
+                onClick={() => void run(async () => {
+                  setSource(map ?? await savedMap());
+                  setPicker(true);
+                }, true)}>
+                <Map className="text-primary" />{t("sketch.map")}
+              </Button>
+              <Button size="sm" variant="ghost" disabled={locked || !board} onClick={() => input.current?.click()}>
+                <ImagePlus />{t("sketch.image")}
+              </Button>
+              <Input type="file" className="hidden" ref={input} accept="image/png,image/jpeg,image/webp,image/gif"
+                onChange={(e) => { image(e.target.files?.[0]); e.target.value = ""; }} />
+              <Button size="sm" variant="ghost" disabled={locked || !board}
+                onClick={() => void run(() => board!.background(blank))}>
+                <FilePlus2 />{t("sketch.blank")}
+              </Button>
+              <div className="ml-auto flex items-center gap-1">
+                {locked && <Spinner aria-label={t("sketch.loading")} />}
+                <IconButton name="undo" icon={Undo2} shortcut="Ctrl Z" disabled={locked || !board || board.past.length < 2}
+                  onClick={() => void run(() => board!.history())} />
+                <IconButton name="redo" icon={Redo2} shortcut="Ctrl Shift Z" disabled={locked || !board?.future.length}
+                  onClick={() => void run(() => board!.history(true))} />
+                <Separator orientation="vertical" className="mx-2 data-[orientation=vertical]:h-5" />
+                <Button size="sm" disabled={!board || disabled || locked || (!board.sheet.image && !board.canvas.size())}
+                  onClick={() => void run(finish)}>
+                  <Check />{t("sketch.done")}
+                </Button>
+                <IconButton name="close" icon={X} disabled={locked} onClick={dismiss} />
+              </div>
+            </header>
+            {board && <DrawingTools board={board} disabled={!!locked} />}
+            <div className="relative min-h-0 flex-1 bg-muted">
+              <div ref={setTarget} className="absolute inset-0" />
+            </div>
+            {board && <>
+              <div className="flex min-h-12 flex-wrap items-center gap-x-3 gap-y-1 border-t px-3 py-1.5">
+                <Properties board={board} disabled={!!locked} />
+                <div className="ml-auto flex items-center gap-1">
+                  {region && <LayerPicker layers={region.layers} disabled={!!locked}
+                    change={(layers) => pick({ ...region, layers }, true)} />}
+                  <GridOptions board={board} />
+                  <Separator orientation="vertical" className="mx-1 data-[orientation=vertical]:h-5" />
+                  <IconButton name="minus" icon={Minus} onClick={() => board.zoom(.8)} />
+                  <span className="min-w-10 text-center text-xs tabular-nums">{Math.round(board.canvas.getZoom() * 100)}%</span>
+                  <IconButton name="plus" icon={Plus} onClick={() => board.zoom(1.25)} />
+                  <IconButton name="fit" icon={Focus} onClick={() => board.fit()} />
+                </div>
+              </div>
+              <div className="flex h-7 shrink-0 items-center gap-3 border-t bg-muted/40 px-4 text-[11px] text-muted-foreground">
+                <span className="shrink-0 tabular-nums">{board.sheet.width} × {board.sheet.height} px</span>
+                <span className="truncate">{t(disabled ? "sketch.unavailable" : "sketch.hint")}</span>
+                <output className="ml-auto shrink-0 tabular-nums">{cursor}</output>
+              </div>
             </>}
-            {selected.length === 1 && active instanceof Group &&
-              iconButton("ungroup", Ungroup, () => void board.action("ungroup"))}
-          </div>}
-          <strong>{t("sketch.eud")}</strong>
-          {(["grid", "snap", "coordinates"] as const).map((name) => <label key={name}>
-            <input type="checkbox" checked={board[name]} onChange={() => {
-              board[name] = !board[name]; board.canvas.requestRenderAll(); board.record();
-            }} />{t("sketch." + name)}</label>)}
-          {region && <>
-            <strong>{t("sketch.layers")}</strong>
-            <fieldset disabled={locked}><LayerPicker layers={region.layers} change={(layers) => pick({ ...region, layers }, true)} /></fieldset>
-          </>}
-          <p>{t("sketch.hint")}</p>
-        </aside>}
-        <div className="sk-stage">
-          <div ref={host} className="absolute inset-0" />
-          {board && <div className="sk-zoom">
-            {iconButton("minus", Minus, () => board.zoom(.8))}
-            <span>{Math.round(board.canvas.getZoom() * 100)}%</span>
-            {iconButton("plus", Plus, () => board.zoom(1.25))}
-            {iconButton("fit", Focus, () => board.fit())}
-          </div>}
-          {cursor && <output>{cursor}</output>}
-        </div>
-      </div>
-      <footer>
-        <textarea rows={2} aria-label={t("sketch.prompt")} value={prompt}
-          placeholder={t("sketch.prompt")} onChange={(e) => setPrompt(e.target.value)} />
-        {disabled && <span>{t("sketch.unavailable")}</span>}
-        <button className="sk-primary" disabled={!board || disabled || locked || (!board.sheet.image && !board.canvas.size())}
-          onClick={() => void run(async () => {
-            const text = board!.canvas.getActiveObject();
-            if (text instanceof IText) text.exitEditing();
-            await save(await board!.export());
-          })}>
-          {sourceId ? <Check /> : <Paperclip />}{t("sketch.attach")}
-        </button>
-      </footer>
-    </div>
-  </dialog>;
+          </div>
+          <AlertDialog open={confirm} onOpenChange={setConfirm}>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>{t("sketch.discardTitle")}</AlertDialogTitle>
+                <AlertDialogDescription>{t("sketch.discard")}</AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>{t("sketch.continue")}</AlertDialogCancel>
+                <AlertDialogAction variant="destructive" onClick={close}>{t("sketch.close")}</AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+        </DialogContent>
+      </Dialog>
+    </TooltipProvider>
+  );
 }

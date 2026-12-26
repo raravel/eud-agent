@@ -666,9 +666,10 @@ export function MapPromptInput({
                   {t("map.prompt.attach")}
                 </PromptInputButton>
                 <SketchButton key={draftScope}
+                  focusComposer={() => textarea.current?.focus()}
                   disabled={attachmentInputDisabled} stage={onStageAttachment} discard={onDiscardAttachment}
                   attachments={attachments} change={setAttachments}
-                  map={sketchMap} prompt={text} setPrompt={setText} />
+                  map={sketchMap} />
               </>
             )}
             <PromptInputButton

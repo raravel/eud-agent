@@ -657,9 +657,9 @@ export function InstructionBox({
                   {t("chat.input.attach")}
                 </PromptInputButton>
                 <SketchButton key={JSON.stringify([projectIdentity, scopeIdentity])}
+                  focusComposer={() => textareaRef.current?.focus()}
                   disabled={attachmentInputDisabled} stage={onStageAttachment} discard={onDiscardAttachment}
-                  attachments={attachments} change={setAttachments}
-                  prompt={instruction} setPrompt={setInstruction} />
+                  attachments={attachments} change={setAttachments} />
               </>
             )}
             <PromptInputButton

@@ -1,3 +1,8 @@
+import { Grid3X3, Minus, Plus } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Toggle } from "@/components/ui/toggle";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Spinner } from "@/components/ui/spinner";
 import i18n from "@/lib/i18n";
 import { useTranslation } from "react-i18next";
 import {
@@ -1245,19 +1250,17 @@ export function MapCanvas({
         }}
       />
       {sketchMenu && onSketchSelection && activeCells.size > 0 && (
-        <button type="button" autoFocus
-          className="absolute z-30 rounded-lg border bg-popover px-3 py-2 text-sm text-popover-foreground shadow-lg hover:bg-accent"
+        <Button type="button" autoFocus variant="outline"
+          className="absolute z-30 bg-popover text-popover-foreground shadow-lg dark:bg-popover"
           style={{ left: Math.max(0, Math.min(size.width - 155, sketchMenu.x)), top: Math.max(0, Math.min(size.height - 48, sketchMenu.y)) }}
           onBlur={() => setSketchMenu(null)}
           onKeyDown={(e) => { if (e.key === "Escape") setSketchMenu(null); }}
           onClick={() => { setSketchMenu(null); onSketchSelection(); }}>
           {t("sketch.sendSelection")}
-        </button>
+        </Button>
       )}
       <div className="absolute bottom-3 right-3 z-10 flex items-center gap-1 rounded-md border border-border bg-background/90 p-1 shadow-lg">
-        <button
-          type="button"
-          className="min-h-11 min-w-11 rounded text-lg hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        <Button type="button" size="icon" variant="ghost"
           aria-label={t("map.canvas.zoomOut")}
           onClick={() =>
             setTransform((current) => {
@@ -1271,11 +1274,9 @@ export function MapCanvas({
             })
           }
         >
-          −
-        </button>
-        <button
-          type="button"
-          className="min-h-11 min-w-11 rounded text-lg hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          <Minus />
+        </Button>
+        <Button type="button" size="icon" variant="ghost"
           aria-label={t("map.canvas.zoomIn")}
           onClick={() =>
             setTransform((current) => {
@@ -1289,27 +1290,26 @@ export function MapCanvas({
             })
           }
         >
-          +
-        </button>
-        <button
-          type="button"
-          className="min-h-11 rounded px-3 text-xs hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          <Plus />
+        </Button>
+        <Toggle type="button" className="data-[state=on]:bg-primary/15 data-[state=on]:text-primary"
           aria-label={t("map.canvas.showGrid")}
-          aria-pressed={showGrid}
-          onClick={() => setShowGrid((visible) => !visible)}
+          pressed={showGrid}
+          onPressedChange={setShowGrid}
         >
-          Grid
-        </button>
+          <Grid3X3 />
+        </Toggle>
       </div>
       {loading && (
-        <div className="pointer-events-none absolute right-3 top-3 rounded-md border border-border bg-background/85 px-2 py-1 text-xs text-muted-foreground">
+        <div className="pointer-events-none absolute right-3 top-3 flex items-center gap-2 rounded-md border border-border bg-background/85 px-2 py-1 text-xs text-muted-foreground">
+          <Spinner />
           {t("map.canvas.rendering")}
         </div>
       )}
       {renderError && (
-        <div role="alert" className="absolute left-3 top-3 max-w-sm rounded-md border border-destructive/50 bg-destructive/15 px-3 py-2 text-xs text-destructive-foreground">
-          {renderError}
-        </div>
+        <Alert variant="destructive" className="absolute left-3 top-3 max-w-sm">
+          <AlertDescription>{renderError}</AlertDescription>
+        </Alert>
       )}
     </div>
   );

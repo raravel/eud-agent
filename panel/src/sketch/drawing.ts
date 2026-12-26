@@ -305,7 +305,7 @@ export class Drawing {
     this.notify();
   }
 
-  styleChange(change: Partial<Style>) {
+  styleChange(change: Partial<Style>, commit = true) {
     Object.assign(this.style, change);
     const c = this.canvas;
     for (const obj of c.getActiveObjects() as Mark[]) {
@@ -324,7 +324,7 @@ export class Drawing {
       obj.setCoords();
     }
     this.brush();
-    if (c.getActiveObject()) this.record();
+    if (commit && c.getActiveObject()) this.record();
     c.requestRenderAll();
     this.notify();
   }
