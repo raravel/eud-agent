@@ -40,7 +40,7 @@
 
 ## Map runtime tests
 
-- The map test runtime is pinned (engine archive and fork jars by URL, size and SHA-256 in `map_test.rs`) and installed only from Settings by the user; never download a version found at runtime, never run it from another location, and bump a pin only after rerunning the runner against real maps. Windows only.
+- Windows map tests default on. Check the fork's latest stable runtime manifest at startup and every 24 hours while enabled. Verify the matching SC4J archive and jars by size and SHA-256 before atomically switching bundles. Preserve the previous runtime for ongoing tests. Verify releases against real maps.
 - `map_test_run` and its guide are offered only while `map_test::available()`; never advertise them, or put map-test text into prompts, while the switch is off or the bundle does not validate. Research, map_research and Map sessions never get the tool; the settings commands stay off the remote allowlist.
 - `build_run`'s `ok` never depends on the crash check; the check is the `runtime` field of a successful build. `unsupported` is an emulator gap: the guide and the observation tell the model not to change working code for it.
 - The runner reads the triggers' live address space; a space built anew with `ClassicAddressSpace.create` rebuilds the string section from the map and misses what triggers wrote. Message lines are at `0x640B60` (`0x640B58` is the next-line cursor).

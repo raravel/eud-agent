@@ -155,7 +155,6 @@ pub struct Config {
     /// key lives in the OS credential store, never here.
     #[serde(default)]
     pub mapvault: MapVaultSettings,
-    /// Headless map runtime tests: off by default; turning it on downloads the pinned runtime.
     #[serde(default)]
     pub map_test: MapTestSettings,
     /// Phone access over Tailscale: off by default, loopback-only server.
@@ -167,11 +166,25 @@ pub struct Config {
 }
 
 /// Persisted map runtime test switch (`map_test.rs`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct MapTestSettings {
-    #[serde(default)]
+    #[serde(rename = "autoEnabled")]
     pub enabled: bool,
+}
+
+impl Default for MapTestSettings {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+#[test]
+fn map_test_migrates_once_and_preserves_opt_out() {
+    let mut settings: MapTestSettings = serde_json::from_str(r#"{"enabled":false}"#).unwrap();
+    assert!(settings.enabled);
+    settings.enabled = false;
+    assert_eq!(serde_json::from_value::<MapTestSettings>(serde_json::to_value(settings).unwrap()).unwrap(), settings);
 }
 
 /// Persisted MapVault site address (secret-free), an origin checked by

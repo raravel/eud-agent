@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
+import { MapDebugger } from "./MapDebugger";
 import type { MapTestSettings } from "@/lib/ipc";
 
 /** Backend calls behind Settings → 컴파일 → 맵 실행 테스트 (see `mapTestSettingsGet` & co. in ipc). */
@@ -61,6 +62,22 @@ export function MapTestSettingsPanel({
     };
   }, [actions]);
 
+  useEffect(() => {
+    if (pending || !state?.enabled) return;
+    let active = true;
+    const timer = window.setInterval(() => {
+      void actions.load().then((value) => {
+        if (active) setState(value);
+      }).catch((caught) => {
+        if (active) setError(errorText(caught));
+      });
+    }, state.installing ? 1000 : 10000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [actions, pending, state?.enabled, state?.installing]);
+
   const run = async (
     kind: "save" | "remove",
     call: () => Promise<MapTestSettings>,
@@ -117,14 +134,14 @@ export function MapTestSettingsPanel({
           {t("settings.mapTest.unsupported")}
         </p>
       )}
-      {state?.supported && !state.outdated && (
+      {state?.supported && !state.outdated && !state.installing && (
         <p className="mt-2 text-xs leading-5 text-muted-foreground">
           {state.installed
             ? t("settings.mapTest.installed", { bundle: state.bundle })
             : t("settings.mapTest.notInstalled", { size: megabytes })}
         </p>
       )}
-      {state?.supported && state.outdated && (
+      {state?.supported && state.outdated && !state.installing && (
         <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
           <p className="min-w-0 text-xs leading-5 text-foreground">
             {t("settings.mapTest.outdated", {
@@ -142,7 +159,12 @@ export function MapTestSettingsPanel({
           </Button>
         </div>
       )}
-      {pending === "save" && progress !== null && (
+      {state?.installing && progress === null && (
+        <p role="status" className="mt-2 text-xs text-muted-foreground">
+          {t("settings.mapTest.downloading")}
+        </p>
+      )}
+      {(pending === "save" || state?.installing) && progress !== null && (
         <div className="mt-3" role="status" aria-live="polite">
           <Progress value={progress} aria-label={t("settings.mapTest.downloading")} />
           <p className="mt-1 text-xs text-muted-foreground">
@@ -150,6 +172,7 @@ export function MapTestSettingsPanel({
           </p>
         </div>
       )}
+      {state?.supported && state.enabled && state.installed && <MapDebugger />}
       {state?.installed && (
         <div className="mt-3 flex justify-end">
           <Button

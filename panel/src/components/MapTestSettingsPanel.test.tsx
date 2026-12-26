@@ -26,7 +26,17 @@ function actions(overrides: Partial<MapTestSettingsActions> = {}): MapTestSettin
 }
 
 describe("MapTestSettingsPanel", () => {
-  it("offers the download of a new version over an older install", async () => {
+  it("shows an automatic installation already in progress", async () => {
+    const calls = actions({
+      load: vi.fn(async () => ({ ...OFF, enabled: true, installing: true })),
+    });
+    render(<MapTestSettingsPanel actions={calls} disabled={false} />);
+    expect(await screen.findByRole("status")).toHaveTextContent("맵 실행 테스트 파일 내려받는 중");
+    expect(screen.getByRole("switch")).toBeChecked();
+    expect(calls.save).not.toHaveBeenCalled();
+  });
+
+  it("retries a failed automatic update", async () => {
     const outdated = { ...OFF, enabled: true, outdated: true };
     const calls = actions({
       load: vi.fn(async () => outdated),
@@ -34,15 +44,15 @@ describe("MapTestSettingsPanel", () => {
     });
     render(<MapTestSettingsPanel actions={calls} disabled={false} />);
 
-    expect(await screen.findByText(/업데이트 필요/)).toBeInTheDocument();
-    const update = screen.getByRole("button", { name: "업데이트 받기" });
+    expect(await screen.findByText(/자동 업데이트에 실패/)).toBeInTheDocument();
+    const update = screen.getByRole("button", { name: "다시 시도" });
     await waitFor(() => expect(update).toBeEnabled());
 
     fireEvent.click(update);
 
     await waitFor(() => expect(calls.save).toHaveBeenCalledWith(true));
     expect(await screen.findByText("설치됨: sc4j-0.1.3+scr-v0.1.2-eud.1")).toBeInTheDocument();
-    expect(screen.queryByText(/업데이트 필요/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/자동 업데이트에 실패/)).not.toBeInTheDocument();
   });
 
   it("names the download size and turns the tests on", async () => {

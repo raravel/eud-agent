@@ -1230,6 +1230,15 @@ fn map_test_tool() -> ToolSpec {
                 "players": integer_schema(),
                 "trace": boolean_schema(),
                 "profile": boolean_schema(),
+                "debug": object_schema(json!({
+                    "checkpoint": integer_schema(),
+                    "keys": {"type":"array","items":integer_schema()},
+                    "memory": {"type":"array","items":integer_schema()},
+                    "breakpoints": {"type":"array","items":integer_schema()},
+                    "watch": {"type":"array","items":string_schema()},
+                    "record": boolean_schema(),
+                    "replay": boolean_schema()
+                }), &[]),
             }),
             &[],
         ),

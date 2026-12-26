@@ -1,8 +1,7 @@
 //! Map runtime tests (Windows only).
 //!
 //! A built map is played headless by `eud-runner`, the runner of the `raravel/sc4j-scr` fork, on the
-//! pinned SC4J engine runtime (its bundled JDK and engine jars) with the fork's SC:R mod. Everything is
-//! downloaded on demand from Settings, pinned by URL, size and SHA-256, and kept in LocalAppData. While
+//! compatible SC4J runtime. Each verified release has its own directory under LocalAppData. While
 //! the runtime is enabled and installed, `build_run` adds a short crash check (`runtime`) to a
 //! successful build and the model is offered `map_test_run`, which runs the project's tests: JavaScript
 //! (`tests/*.test.js`, run in the game's SC:R Enhanced script runtime) and the older `.mtest` scripts.
@@ -22,6 +21,10 @@ use serde_json::{json, Map, Value};
 use crate::bootstrap::process_tree::{run_process_tree, ProcessCancellation, ProcessEnd};
 use crate::bootstrap::{sha256_file, ProgressEmitter};
 use crate::config::DataDirs;
+mod updates;
+pub mod debug;
+pub use updates::start_updates;
+use updates::Release;
 
 /// The SC4J engine release whose runtime (JDK and engine jars) runs the runner.
 pub const ENGINE_VERSION: &str = "0.1.9";
@@ -75,19 +78,6 @@ const MOD_JARS: [ModJar; 4] = [
 pub const BUNDLE: &str = "sc4j-0.1.9+scr-v0.1.10-eud.4";
 const MARKER: &str = ".maptest-install.json";
 const RUNNER_MAIN: &str = "org.fogofwarlabs.sc4j.scr.eud.runner.RunnerMain";
-
-const fn mod_jar_bytes() -> u64 {
-    let mut total = 0;
-    let mut index = 0;
-    while index < MOD_JARS.len() {
-        total += MOD_JARS[index].bytes;
-        index += 1;
-    }
-    total
-}
-
-/// Download bytes reported to the user before enabling.
-pub const DOWNLOAD_BYTES: u64 = ENGINE_BYTES + mod_jar_bytes();
 
 /// The frames of the crash check after a successful build (about 100 s of game time at the fastest speed).
 pub const CRASH_CHECK_FRAMES: u32 = 2400;
@@ -148,9 +138,6 @@ fn root_dir(dirs: &DataDirs) -> PathBuf {
     dirs.app_local_data().join("maptest")
 }
 
-fn install_dir(dirs: &DataDirs) -> PathBuf {
-    root_dir(dirs).join(BUNDLE)
-}
 
 fn is_reparse(metadata: &fs::Metadata) -> bool {
     if metadata.file_type().is_symlink() {
@@ -178,7 +165,11 @@ fn require_plain_directory(path: &Path) -> anyhow::Result<()> {
 /// Validates the installed bundle without hashing it (the archive and jars were hashed when installed):
 /// the marker names this bundle's pins, and every listed file is a plain file of the listed size.
 pub fn installed(dirs: &DataDirs) -> anyhow::Result<RuntimePaths> {
-    let dir = install_dir(dirs);
+    let release = Release::active(dirs);
+    validate_runtime(&root_dir(dirs).join(release.bundle()), &release)
+}
+
+fn validate_runtime(dir: &Path, release: &Release) -> anyhow::Result<RuntimePaths> {
     require_plain_directory(&dir)?;
     let marker_path = dir.join(MARKER);
     let metadata = fs::symlink_metadata(&marker_path).context("맵 테스트 설치 표식이 없습니다.")?;
@@ -187,9 +178,9 @@ pub fn installed(dirs: &DataDirs) -> anyhow::Result<RuntimePaths> {
     }
     let marker: InstallMarker = serde_json::from_slice(&fs::read(&marker_path)?)
         .context("맵 테스트 설치 표식이 올바르지 않습니다.")?;
-    if marker.bundle != BUNDLE
-        || marker.engine_sha256 != ENGINE_SHA256
-        || !marker.jar_sha256.iter().map(String::as_str).eq(MOD_JARS.iter().map(|jar| jar.sha256))
+    if marker.bundle != release.bundle()
+        || marker.engine_sha256 != release.files[0].sha256
+        || !marker.jar_sha256.iter().eq(release.files[1..].iter().map(|jar| &jar.sha256))
     {
         bail!("맵 테스트 설치 표식의 버전이 맞지 않습니다.");
     }
@@ -267,7 +258,7 @@ fn kept_engine_entry(name: &str) -> anyhow::Result<Option<String>> {
     Ok(kept.then(|| rest.to_string()))
 }
 
-fn extract_engine(archive_path: &Path, destination: &Path) -> anyhow::Result<Vec<InstalledFile>> {
+fn extract_engine(archive_path: &Path, destination: &Path, engine: &str) -> anyhow::Result<Vec<InstalledFile>> {
     let mut archive = zip::ZipArchive::new(File::open(archive_path)?)
         .context("엔진 배포 파일이 올바른 ZIP이 아닙니다.")?;
     if archive.is_empty() || archive.len() > MAX_ENGINE_FILES {
@@ -279,7 +270,8 @@ fn extract_engine(archive_path: &Path, destination: &Path) -> anyhow::Result<Vec
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index)?;
         let name = entry.name().to_owned();
-        let Some(relative_name) = kept_engine_entry(&name)? else {
+        let suffix = name.strip_prefix(&format!("SC4J-{engine}")).context("Unexpected engine archive root")?;
+        let Some(relative_name) = kept_engine_entry(&format!("{ENGINE_ROOT}{suffix}"))? else {
             continue;
         };
         let relative = safe_relative_path(&relative_name)?;
@@ -314,34 +306,6 @@ fn extract_engine(archive_path: &Path, destination: &Path) -> anyhow::Result<Vec
     Ok(files)
 }
 
-struct Download {
-    url: String,
-    sha256: &'static str,
-    bytes: u64,
-    file: &'static str,
-    label: &'static str,
-}
-
-/// The engine archive, then every [`MOD_JARS`] file.
-fn downloads() -> Vec<Download> {
-    std::iter::once(Download {
-        url: ENGINE_URL.to_string(),
-        sha256: ENGINE_SHA256,
-        bytes: ENGINE_BYTES,
-        file: ENGINE_ARCHIVE,
-        label: "SC4J 0.1.9",
-    })
-    .chain(MOD_JARS.iter().map(|jar| Download {
-        url: format!("https://github.com/raravel/sc4j-scr/releases/download/{MOD_RELEASE}/{}", jar.file),
-        sha256: jar.sha256,
-        bytes: jar.bytes,
-        file: jar.file,
-        label: jar.file,
-    }))
-    .collect()
-}
-
-/// Downloads, verifies and publishes the pinned bundle; returns the installed runtime. Older bundles are removed.
 pub async fn ensure_installed(
     dirs: &DataDirs,
     emitter: &(dyn ProgressEmitter + Send + Sync),
@@ -349,72 +313,89 @@ pub async fn ensure_installed(
     if !cfg!(windows) {
         bail!("맵 실행 테스트는 Windows에서만 쓸 수 있습니다.");
     }
-    if let Ok(runtime) = installed(dirs) {
-        return Ok(runtime);
-    }
+    let current = Release::active(dirs);
+    let latest = Release::latest().await?;
+    let release = if latest.key()? > current.key()? || installed(dirs).is_err() {
+        latest
+    } else {
+        current
+    };
     let root = root_dir(dirs);
     fs::create_dir_all(&root)?;
     require_plain_directory(&root)?;
+    let target = root.join(release.bundle());
+    if let Ok(runtime) = validate_runtime(&target, &release) {
+        if Release::active(dirs).bundle() != release.bundle() {
+            crate::memory::write_atomic_bytes(&root.join("active.json"), &serde_json::to_vec(&release)?)?;
+        }
+        return Ok(runtime);
+    }
     let staging = root.join(format!(".staging-{}", uuid::Uuid::new_v4().simple()));
     fs::create_dir(&staging)?;
     let result = async {
-        for (index, download) in downloads().iter().enumerate() {
-            let target = staging.join(download.file);
+        for (index, download) in release.files.iter().enumerate() {
+            let file = if index == 0 { ENGINE_ARCHIVE } else { MOD_JARS[index - 1].file };
+            let target = staging.join(file);
             // The engine archive takes 90% of the bar, each jar 2%.
             let stage = Stage {
                 inner: emitter,
                 first: if index == 0 { 0 } else { 90 + 2 * (index as u8 - 1) },
                 span: if index == 0 { 90 } else { 2 },
             };
-            crate::bootstrap::download_to_tmp(&download.url, &target, download.label, &stage).await?;
+            tokio::time::timeout(
+                Duration::from_secs(600),
+                crate::bootstrap::download_to_tmp(&release.url(index), &target, file, &stage),
+            ).await.context("SC4J download timed out")??;
             let bytes = fs::metadata(&target)?.len();
             if bytes != download.bytes {
                 bail!(
                     "{}의 크기가 고정값과 다릅니다 ({bytes} != {}).",
-                    download.label,
+                    file,
                     download.bytes
                 );
             }
-            if !sha256_file(&target)?.eq_ignore_ascii_case(download.sha256) {
-                bail!("{}의 SHA-256이 고정값과 다릅니다.", download.label);
+            if !sha256_file(&target)?.eq_ignore_ascii_case(&download.sha256) {
+                bail!("{file} SHA-256 mismatch");
             }
         }
         emitter.emit("map_test_install", 98, "extract");
         let payload = staging.join("payload");
         let staged = staging.clone();
+        let candidate = release.clone();
         tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
             fs::create_dir(&payload)?;
-            let mut files = extract_engine(&staged.join(ENGINE_ARCHIVE), &payload.join("engine"))?;
-            for jar in &MOD_JARS {
+            let mut files = extract_engine(&staged.join(ENGINE_ARCHIVE), &payload.join("engine"), &candidate.engine)?;
+            for (jar, asset) in MOD_JARS.iter().zip(&candidate.files[1..]) {
                 fs::rename(staged.join(jar.file), payload.join(jar.file))?;
                 files.push(InstalledFile {
                     path: jar.file.to_string(),
-                    bytes: jar.bytes,
+                    bytes: asset.bytes,
                 });
             }
             files.sort_by(|left, right| left.path.cmp(&right.path));
             let marker = InstallMarker {
-                bundle: BUNDLE.to_string(),
-                engine_sha256: ENGINE_SHA256.to_string(),
-                jar_sha256: MOD_JARS.iter().map(|jar| jar.sha256.to_string()).collect(),
+                bundle: candidate.bundle(),
+                engine_sha256: candidate.files[0].sha256.clone(),
+                jar_sha256: candidate.files[1..].iter().map(|jar| jar.sha256.clone()).collect(),
                 files,
             };
             fs::write(payload.join(MARKER), serde_json::to_vec(&marker)?)?;
+            validate_runtime(&payload, &candidate)?;
             Ok(())
         })
         .await
         .context("맵 테스트 압축 해제 작업이 중단되었습니다.")??;
-        let target = install_dir(dirs);
         if target.exists() {
             fs::remove_dir_all(&target).context("손상된 맵 테스트 설치를 지우지 못했습니다.")?;
         }
         fs::rename(staging.join("payload"), &target).context("맵 테스트 설치를 게시하지 못했습니다.")?;
-        installed(dirs)
+        let runtime = validate_runtime(&target, &release)?;
+        crate::memory::write_atomic_bytes(&root.join("active.json"), &serde_json::to_vec(&release)?)?;
+        Ok(runtime)
     }
     .await;
     let _ = fs::remove_dir_all(&staging);
     if result.is_ok() {
-        remove_other_bundles(&root);
         emitter.emit("map_test_install", 100, "done");
     }
     result
@@ -431,35 +412,6 @@ impl ProgressEmitter for Stage<'_> {
     fn emit(&self, _stage: &str, pct: u8, detail: &str) {
         let scaled = self.first as u32 + self.span as u32 * pct.min(100) as u32 / 100;
         self.inner.emit("map_test_install", scaled as u8, detail);
-    }
-}
-
-/// Whether `root` holds a bundle folder of another pin, as an update leaves it until the new one is installed.
-fn has_other_bundle(root: &Path) -> bool {
-    let Ok(entries) = fs::read_dir(root) else {
-        return false;
-    };
-    entries.flatten().any(|entry| {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        name.starts_with("sc4j-")
-            && name != BUNDLE
-            && entry.path().join(MARKER).is_file()
-    })
-}
-
-fn remove_other_bundles(root: &Path) {
-    let Ok(entries) = fs::read_dir(root) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let plain = entry
-            .path()
-            .symlink_metadata()
-            .is_ok_and(|metadata| metadata.is_dir() && !is_reparse(&metadata));
-        if name != BUNDLE && plain {
-            let _ = fs::remove_dir_all(entry.path());
-        }
     }
 }
 
@@ -500,6 +452,15 @@ pub fn run(
     request: &RunRequest<'_>,
     cancellation: Option<&ProcessCancellation>,
 ) -> Result<Value, String> {
+    run_inner(dirs, request, cancellation, None)
+}
+
+fn run_inner(
+    dirs: &DataDirs,
+    request: &RunRequest<'_>,
+    cancellation: Option<&ProcessCancellation>,
+    debug: Option<&debug::Session>,
+) -> Result<Value, String> {
     let runtime = installed(dirs).map_err(|error| {
         format!("맵 실행 테스트가 설치되어 있지 않습니다: {error}. 사용자가 설정 → 컴파일에서 맵 실행 테스트를 켜야 합니다.")
     })?;
@@ -508,6 +469,12 @@ pub fn run(
     fs::create_dir_all(&scratch).map_err(|error| format!("맵 테스트 임시 폴더를 만들지 못했습니다: {error}"))?;
     let out = scratch.join("report.json");
     let mut command = Command::new(&runtime.java);
+    if let Some(session) = debug {
+        let plan = session.prepare(&scratch).inspect_err(|_| {
+            let _ = fs::remove_dir_all(&scratch);
+        })?;
+        command.arg(format!("-Deud.debug={}", plan.display()));
+    }
     command
         .arg("-XX:-UsePerfData")
         .arg("--enable-native-access=ALL-UNNAMED")
@@ -540,6 +507,8 @@ pub fn run(
     }
     if let Some(shots) = request.shots_dir {
         command.arg("--shots-dir").arg(shots);
+    } else if debug.is_some() && request.script.is_some() {
+        command.arg("--shots-dir").arg(&scratch);
     }
     if let Some(players) = request.players.filter(|_| request.script.is_none()) {
         command.arg("--players").arg(players.to_string());
@@ -568,6 +537,9 @@ pub fn run(
             },
         },
     };
+    if debug.is_some() {
+        debug::unregister(&scratch);
+    }
     let _ = fs::remove_dir_all(&scratch);
     report
 }
@@ -796,10 +768,8 @@ pub struct MapTestSettingsView {
     pub enabled: bool,
     pub installed: bool,
     pub installing: bool,
-    /// An older bundle is installed and this version's is not: the switch stays off until the user downloads again.
     pub outdated: bool,
-    /// The pinned engine and mod release.
-    pub bundle: &'static str,
+    pub bundle: String,
     pub download_bytes: u64,
 }
 
@@ -808,15 +778,16 @@ fn settings_view(dirs: &DataDirs) -> MapTestSettingsView {
         .load_config()
         .map(|config| config.map_test.enabled)
         .unwrap_or(false);
-    let installed = installed(dirs).is_ok();
+    let release = Release::active(dirs);
+    let installed = validate_runtime(&root_dir(dirs).join(release.bundle()), &release).is_ok();
     MapTestSettingsView {
         supported: cfg!(windows),
         enabled,
         installed,
         installing: INSTALLING.load(Ordering::Relaxed),
-        outdated: !installed && has_other_bundle(&root_dir(dirs)),
-        bundle: BUNDLE,
-        download_bytes: DOWNLOAD_BYTES,
+        outdated: enabled && (updates::FAILED.load(Ordering::Acquire) || !installed),
+        bundle: release.bundle(),
+        download_bytes: release.files.iter().map(|asset| asset.bytes).sum(),
     }
 }
 
@@ -840,8 +811,6 @@ pub async fn map_test_settings(
         .map_err(|error| error.to_string())
 }
 
-/// Turns map tests on (downloading the pinned runtime when it is missing, with `progress` events of stage
-/// `map_test_install`) or off. A failed download leaves them off.
 #[tauri::command]
 pub async fn map_test_settings_save(
     app: tauri::AppHandle,
@@ -852,21 +821,11 @@ pub async fn map_test_settings_save(
     if enabled && !cfg!(windows) {
         return Err(crate::tr!("map_test.unsupported").to_string());
     }
-    if enabled && installed(&dirs).is_err() {
-        if INSTALLING.swap(true, Ordering::AcqRel) {
-            return Err(crate::tr!("map_test.install_running").to_string());
-        }
-        let emitter = crate::bootstrap::TauriEmitter(app);
-        let result = ensure_installed(&dirs, &emitter).await;
-        INSTALLING.store(false, Ordering::Release);
-        if let Err(error) = result {
-            let _ = save_enabled(&dirs, false);
-            refresh_availability(&dirs);
-            return Err(crate::tr!("map_test.install_failed", error = format!("{error:#}")).to_string());
-        }
+    save_enabled(&dirs, enabled)?;
+    if enabled {
+        updates::update(&dirs, app).await?;
     }
     tauri::async_runtime::spawn_blocking(move || {
-        save_enabled(&dirs, enabled)?;
         refresh_availability(&dirs);
         Ok(settings_view(&dirs))
     })

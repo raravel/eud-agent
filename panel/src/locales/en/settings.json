@@ -201,7 +201,7 @@
     "downloading": "Downloading the map runtime test files",
     "downloadingPct": "Downloading… {{pct}}%",
     "remove": "Delete downloaded files",
-    "outdated": "Update needed: download about {{size}} MB for the new version ({{bundle}}) to use map runtime tests again.",
-    "update": "Download update"
+    "outdated": "Automatic update failed. The app will retry on startup and use the installed version if available.",
+    "update": "Retry"
   }
 }

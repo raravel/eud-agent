@@ -7629,14 +7629,33 @@ impl SessionToolRuntime {
                     .filter(|players| *players >= 2),
                 desync_dir: desync_dir.as_deref(),
             };
-            let mut report = crate::map_test::run(&self.services.dirs, &request, token)?;
+            let mut report = if let Some(debug) = args.get("debug").filter(|v| !v.is_null()) {
+                if frames.is_none() && path.is_none() {
+                    return Err("debug에는 frames 또는 단일 테스트 path가 필요합니다.".into());
+                }
+                crate::map_test::debug::execute(&self.services.dirs, &root, &request, token, debug.clone(), None)?
+            } else {
+                crate::map_test::run(&self.services.dirs, &request, token)?
+            };
             if let Some(runtime) = report.get_mut("runtime") {
                 relativize_desync_dumps(runtime, &root);
             }
-            results.push(match label {
+            let mut observation = match label {
                 Some(label) => crate::map_test::test_report_for_model(&label, &report),
                 None => crate::map_test::plain_report_for_model(&report),
-            });
+            };
+            if let Some(mut debug) = report.get_mut("debug").map(Value::take) {
+                if let Some(rows) = debug["timeline"].as_array_mut() {
+                    let stride = rows.len().div_ceil(12).max(1);
+                    *rows = rows.iter().step_by(stride).cloned().collect();
+                }
+                if let Some(lines) = debug["lines"].as_array_mut() {
+                    lines.sort_by_key(|line| line["breakpoint"] != true);
+                    lines.truncate(16);
+                }
+                observation["debug"] = debug;
+            }
+            results.push(observation);
         }
         let count = |result: &str| {
             results
