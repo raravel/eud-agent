@@ -2,6 +2,13 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { available, preferences, shortcut, storageKey, type Preferences } from "@/lib/dictation";
 import { Button } from "@/components/ui/button";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 
 export function DictationSettings() {
   const { t } = useTranslation();
@@ -18,15 +25,21 @@ export function DictationSettings() {
     <fieldset className="mt-6 grid gap-3 rounded-xl border p-4 text-sm">
       <legend className="px-1 font-medium">{t("settings.dictation.title")}</legend>
       {(["mode", "language"] as const).map(key => (
-        <label key={key} className="flex items-center justify-between gap-3">
-          {t("settings.dictation." + key)}
-          <select className="rounded-md border bg-background p-2" value={prefs[key]}
-            onChange={e => save({ [key]: e.target.value })}>
-            {(key === "mode" ? ["toggle", "hold"] : ["system", "ko", "en"]).map(value => (
-              <option key={value} value={value}>{t("settings." + (key === "mode" ? "dictation." : "language.") + value)}</option>
-            ))}
-          </select>
-        </label>
+        <div key={key} className="flex flex-wrap items-center justify-between gap-3">
+          <span>{t("settings.dictation." + key)}</span>
+          <Select value={prefs[key]} onValueChange={value => save({ [key]: value })}>
+            <SelectTrigger aria-label={t("settings.dictation." + key)} className="w-52 max-w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent position="popper" align="end">
+              {(key === "mode" ? ["toggle", "hold"] : ["system", "ko", "en"]).map(value => (
+                <SelectItem key={value} value={value}>
+                  {t("settings." + (key === "mode" ? "dictation." : "language.") + value)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
       ))}
       <div className="flex items-center justify-between gap-3">
         {t("settings.dictation.shortcut")}

@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { DictationButton } from "./DictationButton";
 import { DictationSettings } from "./DictationSettings";
@@ -49,9 +50,32 @@ it("toggles with Ctrl+E and inserts at the caret without sending", async () => {
   });
 });
 
+it("persists the dictation language selected by keyboard after reopening settings", async () => {
+  const user = userEvent.setup();
+  const { unmount } = render(<DictationSettings />);
+  const language = screen.getByRole("combobox", { name: "인식 언어" });
+  expect(language).toHaveAttribute("data-slot", "select-trigger");
+  expect(language).toHaveTextContent("시스템 언어 따르기");
+  language.focus();
+  await user.keyboard("{Enter}");
+  await screen.findByRole("option", { name: "English" });
+  await user.keyboard("{End}");
+  await waitFor(() => expect(screen.getByRole("option", { name: "English" })).toHaveFocus());
+  await user.keyboard("{Enter}");
+  expect(audio.preferences()).toMatchObject({ language: "en", mode: "toggle" });
+  unmount();
+  render(<DictationSettings />);
+  expect(screen.getByRole("combobox", { name: "인식 언어" })).toHaveTextContent("English");
+});
+
 it("uses the new hold shortcut and queues Enter exactly once with the completed draft", async () => {
   const { send, input, invoke } = setup();
-  fireEvent.change(screen.getAllByRole("combobox")[0], { target: { value: "hold" } });
+  const user = userEvent.setup();
+  const mode = screen.getByRole("combobox", { name: "단축키 동작" });
+  expect(mode).toHaveAttribute("data-slot", "select-trigger");
+  await user.click(mode);
+  await user.click(await screen.findByRole("option", { name: "누르고 있는 동안 녹음" }));
+  expect(audio.preferences().mode).toBe("hold");
   fireEvent.click(screen.getByText("Ctrl+E"));
   fireEvent.keyDown(screen.getByText(/Ctrl \+ 영문/), { code: "KeyJ", ctrlKey: true });
   expect(audio.preferences().shortcut).toBe("Ctrl+J");
