@@ -616,7 +616,6 @@ export default function App() {
   // re-read the log after a turn committed or a revert landed.
   const [repoState, setRepoState] = useState<RepoState | null>(null);
   const [historyRevision, setHistoryRevision] = useState(0);
-  const [historyOpen, setHistoryOpen] = useState(false);
   const [pendingLaunchPath, setPendingLaunchPath] = useState<string | null>(null);
   const [launchInitializing, setLaunchInitializing] = useState(true);
   const launchQueueRef = useRef<string[]>([]);
@@ -3934,12 +3933,11 @@ export default function App() {
         await clientRef.current?.send({ type: "memory_get" });
         return;
       }
-      if (tab === "rag") return;
       if (tab === "sound") {
         await loadSounds();
         return;
       }
-      await loadDatWikiSchema();
+      if (tab === "wiki") await loadDatWikiSchema();
     },
     [handleWorkspaceRefresh, loadDatWikiSchema, loadSounds, projectStore],
   );
@@ -4449,17 +4447,6 @@ export default function App() {
           </div>
         )}
 
-        {projectState.hasProject && repoState?.tracked === true && (
-          <GitHistoryView
-            revision={historyRevision}
-            open={historyOpen}
-            onOpenChange={setHistoryOpen}
-            loadLog={loadGitLog}
-            loadDetail={loadGitCommitDetail}
-            revert={runGitRevert}
-          />
-        )}
-
         </div>
       );
     }
@@ -4911,6 +4898,15 @@ export default function App() {
         open={projectSidebarOpen}
         project={projectState.project}
         activeTab={projectPanelTab}
+        history={projectState.hasProject && repoState?.tracked === true ? (
+          <GitHistoryView
+            key={activeProjectPath}
+            revision={historyRevision}
+            loadLog={loadGitLog}
+            loadDetail={loadGitCommitDetail}
+            revert={runGitRevert}
+          />
+        ) : null}
         datWiki={datWiki}
         datWikiLoading={datWikiLoading}
         datWikiError={datWikiError}

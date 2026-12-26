@@ -1965,22 +1965,23 @@ describe("App concurrent sessions", () => {
 });
 
 describe("App project history", () => {
-  it("lists the project's commits where request review used to sit", async () => {
+  it("opens change history only in the project sidebar", async () => {
     render(<App />);
-    const history = await screen.findByRole("region", { name: "변경 기록" });
+    const sidebar = await screen.findByRole("complementary", { name: "프로젝트 도구" });
+    const tab = await within(sidebar).findByRole("tab", { name: "변경 기록" });
     expect(tauri.invoke).toHaveBeenCalledWith("git_state");
-    // The record is collapsed by default: it is history, not a demand for a
-    // decision, so it never takes the conversation's room unasked.
-    fireEvent.click(
-      within(history).getByRole("button", { name: "변경 기록 펼치기" }),
-    );
-    // The row and the opened commit's heading both carry the subject.
+    expect(screen.queryByRole("region", { name: "변경 기록" })).toBeNull();
+    expect(tauri.invoke.mock.calls.some(([cmd]) => cmd === "git_log")).toBe(false);
+    fireEvent.click(tab);
+    const history = within(sidebar).getByRole("region", { name: "변경 기록" });
+    fireEvent.click(await within(history).findByText("마린 체력 조정"));
     expect(
-      await within(history).findAllByText("마린 체력 조정"),
-    ).not.toHaveLength(0);
-    expect(
-      within(history).getByTestId("commit-file-src/main.eps"),
+      await within(history).findByTestId("commit-file-src/main.eps"),
     ).toHaveTextContent("+new");
+    fireEvent.click(within(history).getByRole("button", { name: "뒤로" }));
+    expect(within(history).getByRole("listitem")).toHaveTextContent("마린 체력 조정");
+    fireEvent.click(within(sidebar).getByRole("tab", { name: "파일" }));
+    expect(screen.queryByRole("region", { name: "변경 기록" })).toBeNull();
   });
 
   it("asks once before committing into a repository the user already had", async () => {

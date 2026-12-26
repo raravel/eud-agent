@@ -24,7 +24,7 @@ import i18n from "@/lib/i18n";
 import { useTranslation } from "react-i18next";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  ChevronsUpDownIcon,
+  ArrowLeftIcon,
   FileDiffIcon,
   HistoryIcon,
   RefreshCwIcon,
@@ -61,10 +61,6 @@ import type {
 export interface GitHistoryViewProps {
   /** Bumped by the App when the history moved (project opened, turn committed). */
   revision: number;
-  /** Whether the body is expanded. */
-  open: boolean;
-  /** Persist expansion in the owning layout. */
-  onOpenChange(open: boolean): void;
   /** `git_log` — the project's recent commits, newest first. */
   loadLog(): Promise<CommitSummary[]>;
   /** `git_commit_detail` — one commit's files and patches. */
@@ -146,7 +142,7 @@ function CommitDetailPanel({ detail }: { detail: CommitDetail }) {
     <div className="flex flex-col gap-3">
       <div className="flex flex-col gap-1">
         <h3 className="text-sm font-semibold break-words">{detail.subject}</h3>
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-[11px] break-words text-muted-foreground">
           <span className="font-mono">{shortSha(detail.sha)}</span>
           {" · "}
           {formatCommitTime(detail.timestamp)}
@@ -198,8 +194,6 @@ function CommitDetailPanel({ detail }: { detail: CommitDetail }) {
 
 export function GitHistoryView({
   revision,
-  open,
-  onOpenChange,
   loadLog,
   loadDetail,
   revert,
@@ -219,6 +213,7 @@ export function GitHistoryView({
   // Every load races the next one; only the newest result may land.
   const logRunRef = useRef(0);
   const detailRunRef = useRef(0);
+  const lastRow = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     const run = ++logRunRef.current;
@@ -229,12 +224,8 @@ export function GitHistoryView({
         if (cancelled || run !== logRunRef.current) return;
         setCommits(rows);
         setLogError(null);
-        // Keep the open commit selected across a refresh; otherwise follow the
-        // newest one so the panel is never a list with nothing shown.
         setSelected((current) =>
-          current !== null && rows.some((row) => row.sha === current)
-            ? current
-            : (rows[0]?.sha ?? null),
+          rows.some((row) => row.sha === current) ? current : null,
         );
       })
       .catch((error: unknown) => {
@@ -256,6 +247,8 @@ export function GitHistoryView({
     if (selected === null) {
       setDetail(null);
       setDetailError(null);
+      lastRow.current?.focus({ preventScroll: true });
+      lastRow.current = null;
       return;
     }
     const run = ++detailRunRef.current;
@@ -303,129 +296,117 @@ export function GitHistoryView({
   return (
     <section
       aria-label={t("workspace.git.title")}
-      className="flex max-h-[45vh] min-h-0 shrink-0 flex-col overflow-hidden border-t border-border bg-background"
+      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background"
     >
-      <header className="flex min-h-12 shrink-0 items-center gap-2 border-b border-border px-4 py-2">
-        <HistoryIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-        <h2 className="text-sm font-semibold">{t("workspace.git.title")}</h2>
-        <Badge variant="outline" className="shrink-0 text-[11px]">
-          {t("workspace.git.count", { count: commits.length })}
-        </Badge>
+      <header className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5">
+        {selected === null ? (
+          <>
+            <HistoryIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+            <h2 className="text-sm font-semibold">{t("workspace.git.title")}</h2>
+            <Badge variant="outline" className="shrink-0 text-[11px]">
+              {t("workspace.git.count", { count: commits.length })}
+            </Badge>
+          </>
+        ) : (
+          <Button type="button" autoFocus size="sm" variant="ghost" onClick={() => setSelected(null)}>
+            <ArrowLeftIcon aria-hidden className="size-4" />
+            {t("workspace.git.back")}
+          </Button>
+        )}
         {logLoading && (
           <Spinner
             aria-label={t("workspace.git.loading")}
             className="size-3.5 shrink-0 motion-reduce:animate-none"
           />
         )}
-        <div className="ml-auto flex shrink-0 items-center gap-1">
-          <Button
-            type="button"
-            size="icon"
-            variant="ghost"
-            className="size-8"
-            disabled={logLoading}
-            aria-label={t("workspace.git.refresh")}
-            onClick={refresh}
-          >
-            <RefreshCwIcon className="size-4" />
-          </Button>
-          <Button
-            type="button"
-            size="icon"
-            variant="ghost"
-            className="size-8"
-            aria-expanded={open}
-            aria-label={open ? t("workspace.git.collapse") : t("workspace.git.expand")}
-            onClick={() => onOpenChange(!open)}
-          >
-            <ChevronsUpDownIcon className="size-4" />
-          </Button>
-        </div>
+        <Button
+          type="button"
+          size="icon"
+          variant="ghost"
+          className="ml-auto size-8"
+          disabled={logLoading || (selected !== null && detailLoading)}
+          aria-label={t("workspace.git.refresh")}
+          onClick={refresh}
+        >
+          <RefreshCwIcon className="size-4" />
+        </Button>
       </header>
 
-      {open && (
-        <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[minmax(0,16rem)_minmax(0,1fr)]">
-          <div className="min-h-0 overflow-y-auto border-b border-border md:border-b-0 md:border-r">
-            {logError ? (
-              <p role="alert" className="px-4 py-3 text-sm text-destructive">
-                {logError}
-              </p>
-            ) : commits.length === 0 ? (
-              <p className="px-4 py-3 text-sm text-muted-foreground">
-                {logLoading
-                  ? t("workspace.git.loadingEllipsis")
-                  : t("workspace.git.empty")}
-              </p>
-            ) : (
-              <ul className="flex flex-col">
-                {commits.map((commit) => {
-                  const active = commit.sha === selected;
-                  return (
-                    <li
-                      key={commit.sha}
-                      data-testid={`commit-${shortSha(commit.sha)}`}
-                      className={cn(
-                        "flex items-center gap-1 border-b border-border/60 px-2 py-1.5",
-                        active && "bg-muted/60",
-                      )}
-                    >
-                      <button
-                        type="button"
-                        aria-current={active ? "true" : undefined}
-                        className="min-w-0 flex-1 rounded px-1 py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        onClick={() => setSelected(commit.sha)}
-                      >
-                        <span className="block truncate text-sm">
-                          {commit.subject}
-                        </span>
-                        <span className="mt-0.5 block text-[11px] text-muted-foreground">
-                          <span className="font-mono">{shortSha(commit.sha)}</span>
-                          {" · "}
-                          {formatCommitTime(commit.timestamp)}
-                        </span>
-                      </button>
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="ghost"
-                        className="shrink-0"
-                        aria-label={t("workspace.git.revertCommit", { subject: commit.subject })}
-                        onClick={() => {
-                          setRevertError(null);
-                          setConfirming(commit);
-                        }}
-                      >
-                        <Undo2Icon className="size-3.5" aria-hidden />
-                        {t("workspace.git.revert")}
-                      </Button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </div>
+      {/* Keep the list mounted so Back restores its scroll position. */}
+      <div hidden={selected !== null} className="min-h-0 flex-1 overflow-y-auto">
+        {logError ? (
+          <p role="alert" className="px-4 py-3 text-sm text-destructive">
+            {logError}
+          </p>
+        ) : commits.length === 0 ? (
+          <p className="px-4 py-3 text-sm text-muted-foreground">
+            {logLoading
+              ? t("workspace.git.loadingEllipsis")
+              : t("workspace.git.empty")}
+          </p>
+        ) : (
+          <ul className="flex flex-col">
+            {commits.map((commit) => (
+              <li
+                key={commit.sha}
+                data-testid={`commit-${shortSha(commit.sha)}`}
+                className="flex items-center gap-1 border-b border-border/60 px-2 py-1.5 hover:bg-muted/60"
+              >
+                <button
+                  type="button"
+                  title={commit.subject}
+                  className="min-w-0 flex-1 rounded px-1 py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  onClick={(event) => {
+                    lastRow.current = event.currentTarget;
+                    setSelected(commit.sha);
+                  }}
+                >
+                  <span className="block truncate text-sm">
+                    {commit.subject}
+                  </span>
+                  <span className="mt-0.5 block text-[11px] text-muted-foreground">
+                    <span className="font-mono">{shortSha(commit.sha)}</span>
+                    {" · "}
+                    {formatCommitTime(commit.timestamp)}
+                  </span>
+                </button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  className="shrink-0"
+                  aria-label={t("workspace.git.revertCommit", { subject: commit.subject })}
+                  onClick={() => {
+                    setRevertError(null);
+                    setConfirming(commit);
+                  }}
+                >
+                  <Undo2Icon className="size-3.5" aria-hidden />
+                  {t("workspace.git.revert")}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
 
-          <div className="min-h-0 overflow-y-auto px-4 py-3">
-            {detailError ? (
-              <p role="alert" className="text-sm text-destructive">
-                {detailError}
-              </p>
-            ) : detailLoading && detail === null ? (
-              <p className="flex items-center gap-2 text-sm text-muted-foreground">
-                <Spinner
-                  aria-label={t("workspace.git.loadingCommit")}
-                  className="size-3.5 shrink-0 motion-reduce:animate-none"
-                />
-                {t("workspace.git.loadingCommitEllipsis")}
-              </p>
-            ) : detail === null ? (
-              <p className="text-sm text-muted-foreground">
-                {t("workspace.git.selectHint")}
-              </p>
-            ) : (
-              <CommitDetailPanel detail={detail} />
-            )}
-          </div>
+      {selected !== null && (
+        <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
+          {detailError ? (
+            <p role="alert" className="text-sm text-destructive">
+              {detailError}
+            </p>
+          ) : detail === null ? (
+            <p className="flex items-center gap-2 text-sm text-muted-foreground">
+              <Spinner
+                aria-label={t("workspace.git.loadingCommit")}
+                className="size-3.5 shrink-0 motion-reduce:animate-none"
+              />
+              {t("workspace.git.loadingCommitEllipsis")}
+            </p>
+          ) : (
+            <CommitDetailPanel detail={detail} />
+          )}
         </div>
       )}
 

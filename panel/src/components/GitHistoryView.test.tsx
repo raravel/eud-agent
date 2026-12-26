@@ -4,8 +4,6 @@
  * Contract (`@/components/GitHistoryView`):
  *   export interface GitHistoryViewProps {
  *     revision: number;                       // App's cue to re-read the log
- *     open: boolean;
- *     onOpenChange(open: boolean): void;
  *     loadLog(): Promise<CommitSummary[]>;     // git_log
  *     loadDetail(sha: string): Promise<CommitDetail>;  // git_commit_detail
  *     revert(sha: string): Promise<CommitRecord>;      // git_revert
@@ -60,8 +58,6 @@ const detail: CommitDetail = {
 function renderView(overrides: Partial<Parameters<typeof GitHistoryView>[0]> = {}) {
   const props = {
     revision: 0,
-    open: true,
-    onOpenChange: vi.fn(),
     loadLog: vi.fn(async () => commits),
     loadDetail: vi.fn(async () => detail),
     revert: vi.fn(async () => ({
@@ -76,22 +72,31 @@ function renderView(overrides: Partial<Parameters<typeof GitHistoryView>[0]> = {
 }
 
 describe("GitHistoryView", () => {
-  it("lists the commits newest-first and opens the newest one", async () => {
-    renderView();
+  it("lists newest-first and loads details only until returning to the list", async () => {
+    const props = renderView();
 
     expect(await screen.findAllByText("마린 체력 조정")).not.toHaveLength(0);
     const rows = screen.getAllByRole("listitem");
     expect(within(rows[0]).getByText("마린 체력 조정")).toBeInTheDocument();
     expect(within(rows[1]).getByText("시작 지점 추가")).toBeInTheDocument();
-    // The newest commit is selected without a click, so the panel is never a
-    // list with nothing shown beside it.
+    expect(props.loadDetail).not.toHaveBeenCalled();
+    await userEvent.click(within(rows[0]).getByText("마린 체력 조정"));
+    expect(props.loadDetail).toHaveBeenCalledWith(commits[0].sha);
+    expect(screen.queryByRole("list")).toBeNull();
     expect(
       await screen.findByTestId("commit-file-src/main.eps"),
     ).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "뒤로" }));
+    expect(screen.queryByTestId("commit-file-src/main.eps")).toBeNull();
+    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+    await userEvent.click(screen.getByRole("button", { name: "변경 기록 새로고침" }));
+    expect(props.loadLog).toHaveBeenCalledTimes(2);
+    expect(props.loadDetail).toHaveBeenCalledTimes(1);
   });
 
   it("renders a patch with a +/- gutter, not color alone", async () => {
     renderView();
+    await userEvent.click(await screen.findByText("마린 체력 조정"));
 
     const file = await screen.findByTestId("commit-file-src/main.eps");
     expect(within(file).getByText("+1")).toBeInTheDocument();
@@ -110,6 +115,7 @@ describe("GitHistoryView", () => {
 
   it("shows the core's Korean reason when a file carries no patch", async () => {
     renderView();
+    await userEvent.click(await screen.findByText("마린 체력 조정"));
 
     const binary = await screen.findByTestId("commit-file-maps/source.scx");
     expect(binary).toHaveTextContent(
@@ -120,6 +126,7 @@ describe("GitHistoryView", () => {
 
   it("shows the session and request trace quietly", async () => {
     renderView();
+    await userEvent.click(await screen.findByText("마린 체력 조정"));
     expect(await screen.findByText("s-1")).toBeInTheDocument();
     expect(screen.getByText("r-1")).toBeInTheDocument();
   });

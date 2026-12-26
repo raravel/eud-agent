@@ -1,7 +1,7 @@
 import i18n from "@/lib/i18n";
 import { useTranslation } from "react-i18next";
-import { useEffect, useRef, useState } from "react";
-import { Database, FileText, FolderTree, Library, Music, RefreshCw } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Database, FileText, FolderTree, History, Library, Music, RefreshCw } from "lucide-react";
 
 import { DatWikiNav } from "@/components/DatWikiNav";
 import { MemoryView } from "@/components/MemoryView";
@@ -23,12 +23,13 @@ import type { FileLineTarget } from "@/lib/projectFiles";
 import { cn } from "@/lib/utils";
 import type { MemoryViewState } from "@/state/store";
 
-export type ProjectPanelTab = "wiki" | "memory" | "workspace" | "rag" | "sound";
+export type ProjectPanelTab = "wiki" | "memory" | "workspace" | "rag" | "sound" | "history";
 
 export interface ProjectSidebarProps {
   open: boolean;
   project: string;
   activeTab: ProjectPanelTab;
+  history: ReactNode;
   /** The DAT catalog the wiki tab searches; App owns the one fetch. */
   datWiki: DatWikiSchema | null;
   datWikiLoading: boolean;
@@ -81,12 +82,14 @@ const tabs = (): ReadonlyArray<{ id: ProjectPanelTab; label: string; icon: typeo
   { id: "sound", label: i18n.t("workspace.sidebar.sounds"), icon: Music },
   { id: "memory", label: i18n.t("workspace.sidebar.memory"), icon: FileText },
   { id: "rag", label: i18n.t("workspace.sidebar.references"), icon: Library },
+  { id: "history", label: i18n.t("workspace.git.title"), icon: History },
 ];
 
 export function ProjectSidebar({
   open,
   project,
-  activeTab,
+  activeTab: requestedTab,
+  history,
   datWiki,
   datWikiLoading,
   datWikiError,
@@ -128,6 +131,8 @@ export function ProjectSidebar({
 
   if (!open) return null;
 
+  const activeTab = requestedTab === "history" && !history ? "workspace" : requestedTab;
+
   return (
     <>
       <button
@@ -149,29 +154,32 @@ export function ProjectSidebar({
             <p className="truncate text-[11px] text-muted-foreground" title={project}>{project || t("workspace.sidebar.noProject")}</p>
           </div>
         </div>
-        <div role="tablist" aria-label={t("workspace.sidebar.tools")} className="grid grid-cols-5 px-2">
-          {tabs().map(({ id, label, icon: Icon }) => (
+        <div role="tablist" aria-label={t("workspace.sidebar.tools")} className="flex px-1">
+          {tabs().filter(({ id }) => id !== "history" || history).map(({ id, label, icon: Icon }) => (
             <button
               key={id}
               type="button"
               role="tab"
+              aria-label={label}
+              title={label}
               aria-selected={activeTab === id}
               onClick={() => onTabChange(id)}
               className={cn(
-                "flex min-h-10 items-center justify-center gap-1 whitespace-nowrap border-b-2 px-1 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                "flex min-h-12 min-w-0 flex-auto flex-col items-center justify-center gap-1 border-b-2 text-[11px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                 activeTab === id
                   ? "border-primary text-foreground"
                   : "border-transparent text-muted-foreground hover:text-foreground",
               )}
             >
               <Icon className="size-3.5" aria-hidden="true" />
-              {label}
+              <span className="max-w-full truncate">{id === "history" ? t("workspace.sidebar.history") : label}</span>
             </button>
           ))}
         </div>
       </header>
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
+        {activeTab === "history" && history}
         {activeTab === "wiki" && (
           <DatWikiNav
             schema={datWiki}
