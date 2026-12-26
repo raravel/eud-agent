@@ -1,4 +1,6 @@
 import i18n from "@/lib/i18n";
+import { withSketchNotes } from "@/sketch/model";
+import { openSketch } from "@/sketch/SketchButton";
 import { useTranslation } from "react-i18next";
 import {
   startTransition,
@@ -2410,7 +2412,7 @@ export default function MapAgentApp() {
         const result = await mapChatSteer({
           sessionId: bootstrap.session.id,
           steerId,
-          text,
+          text: withSketchNotes(text, attachments),
           attachments: attachments.map((attachment) => attachment.id),
           mentions: mapMentions,
         });
@@ -2519,7 +2521,7 @@ export default function MapAgentApp() {
       try {
         const next = await mapChat({
           sessionId: bootstrap.session.id,
-          text,
+          text: withSketchNotes(text, attachments),
           attachments: attachments.map((attachment) => attachment.id),
           candidateRevision: candidate.currentRevision,
           mentions: activeMentions.map((chip) => chip.mention),
@@ -2871,6 +2873,7 @@ export default function MapAgentApp() {
       }
       canvas={
         <MapCanvas
+          onSketchSelection={() => openSketch({ editor: true })}
           renderSource={renderedMapSource!}
           ariaLabel={t("map.app.canvasAria")}
           width={candidate.baseline.width}
@@ -2988,6 +2991,7 @@ export default function MapAgentApp() {
           ) : (
             <>
           <SelectionToolbar
+            onSketch={() => openSketch({ editor: true })}
             activeCells={activeCells}
             shape={selectionShape}
             operation={selectionOperation}
@@ -3056,6 +3060,10 @@ export default function MapAgentApp() {
       }
       agent={
         <MapAgentPanel
+          sketchMap={{
+            ...renderedMapSource!, width: candidate.baseline.width, height: candidate.baseline.height,
+            cells: activeCells, locations, viewport: mapViewport, layers,
+          }}
           sessionName={bootstrap.session.name}
           conversation={conversation}
           turn={turn}

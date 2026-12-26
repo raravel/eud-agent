@@ -955,6 +955,7 @@ export interface AttachmentDescriptor {
 /** Attachment metadata retained in the panel log; only images may carry small preview data URLs. */
 export interface ChatAttachment extends AttachmentDescriptor {
   previewUrl?: string;
+  sketchNote?: string;
 }
 
 /**

@@ -14,6 +14,7 @@
  * labelled "첨부" and "전송". Enter (without Shift / IME composition)
  * submits through PromptInput when mention search is closed.
  */
+import { EditSketch, SketchButton } from "@/sketch/SketchButton";
 import { useTranslation } from "react-i18next";
 import {
   useEffect,
@@ -494,6 +495,7 @@ export function InstructionBox({
                   className="flex min-w-0 max-w-64 items-center gap-2 rounded-lg border border-border bg-muted/45 p-1.5 pr-1 text-left"
                   title={attachment.name}
                 >
+                  <EditSketch attachment={attachment} />
                   {preview !== null ? (
                     <img
                       src={preview}
@@ -653,6 +655,10 @@ export function InstructionBox({
                   )}
                   {t("chat.input.attach")}
                 </PromptInputButton>
+                <SketchButton key={JSON.stringify([projectIdentity, scopeIdentity])}
+                  disabled={attachmentInputDisabled} stage={onStageAttachment} discard={onDiscardAttachment}
+                  attachments={attachments} change={setAttachments}
+                  prompt={instruction} setPrompt={setInstruction} />
               </>
             )}
             <PromptInputButton

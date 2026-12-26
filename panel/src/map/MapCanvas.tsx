@@ -59,6 +59,8 @@ interface CropImage {
 }
 
 export interface MapCanvasProps {
+  onSketchSelection?(): void;
+  closeFreeSelection?: boolean;
   renderSource: MapRenderSource;
   ariaLabel: string;
   width: number;
@@ -157,6 +159,8 @@ function objectLayer(kind: SpatialObject["kind"]): MapLayer {
 }
 
 export function MapCanvas({
+  onSketchSelection,
+  closeFreeSelection = false,
   renderSource,
   ariaLabel,
   width,
@@ -194,6 +198,7 @@ export function MapCanvas({
   const { t } = useTranslation();
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [sketchMenu, setSketchMenu] = useState<{ x: number; y: number } | null>(null);
   const cacheRef = useRef(new Map<string, CropImage>());
   const dragRef = useRef<{
     pointerId: number;
@@ -1035,7 +1040,12 @@ export function MapCanvas({
       if (!drag || drag.pointerId !== event.pointerId) return;
       const screen = screenPoint(event);
       let tile = screenToTile(screen, transform, width, height);
-      if (drag.panning) return;
+      if (drag.panning) {
+        if (onSketchSelection && drag.baseCells.size && !drag.moved && event.button === 2) {
+          setSketchMenu(screen);
+        }
+        return;
+      }
       if (!tile && interactionMode === "select") {
         const map = screenToMap(screen, transform);
         tile = {
@@ -1060,8 +1070,8 @@ export function MapCanvas({
         selectionCellsForGesture({
           baseCells: drag.baseCells,
           start: drag.startTile,
-          end: tile,
-          samples: drag.samples,
+          end: closeFreeSelection && drag.shape === "free" ? drag.startTile : tile,
+          samples: closeFreeSelection && drag.shape === "free" ? [...drag.samples, tile] : drag.samples,
           moved: drag.moved,
           shape: drag.shape,
           operation: drag.operation,
@@ -1075,6 +1085,8 @@ export function MapCanvas({
       imagePlacementForPointer,
       interactionMode,
       onActiveCells,
+      closeFreeSelection,
+      onSketchSelection,
       onObjectSelect,
       onImagePlacement,
       screenPoint,
@@ -1126,7 +1138,7 @@ export function MapCanvas({
         aria-label={ariaLabel}
         className="size-full touch-none outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
         onContextMenu={(event) => event.preventDefault()}
-        onPointerDown={handlePointerDown}
+        onPointerDown={(event) => { setSketchMenu(null); handlePointerDown(event); }}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerLeave={() => queueCursor(null)}
@@ -1226,9 +1238,22 @@ export function MapCanvas({
               return;
             }
           }
-          if (event.key === "Escape") onActiveCells(new Set());
+          if (event.key === "Escape") {
+            if (sketchMenu) setSketchMenu(null);
+            else onActiveCells(new Set());
+          }
         }}
       />
+      {sketchMenu && onSketchSelection && activeCells.size > 0 && (
+        <button type="button" autoFocus
+          className="absolute z-30 rounded-lg border bg-popover px-3 py-2 text-sm text-popover-foreground shadow-lg hover:bg-accent"
+          style={{ left: Math.max(0, Math.min(size.width - 155, sketchMenu.x)), top: Math.max(0, Math.min(size.height - 48, sketchMenu.y)) }}
+          onBlur={() => setSketchMenu(null)}
+          onKeyDown={(e) => { if (e.key === "Escape") setSketchMenu(null); }}
+          onClick={() => { setSketchMenu(null); onSketchSelection(); }}>
+          {t("sketch.sendSelection")}
+        </button>
+      )}
       <div className="absolute bottom-3 right-3 z-10 flex items-center gap-1 rounded-md border border-border bg-background/90 p-1 shadow-lg">
         <button
           type="button"

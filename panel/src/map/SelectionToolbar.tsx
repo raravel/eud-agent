@@ -57,6 +57,7 @@ export interface SelectionToolbarProps {
   onCells(cells: Set<string>): void;
   onSave(): void;
   onMention(): void;
+  onSketch?(): void;
   onClear(): void;
   onLoadSelection(selection: SavedSelection): void;
   onDeleteSelection(selection: SavedSelection): void;
@@ -80,6 +81,7 @@ export function SelectionToolbar({
   onCells,
   onSave,
   onMention,
+  onSketch,
   onClear,
   onLoadSelection,
   onDeleteSelection,
@@ -234,6 +236,7 @@ export function SelectionToolbar({
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <Button type="button" size="sm" onClick={onSave}><Target className="size-4" aria-hidden="true" />{t("map.selection.create")}</Button>
             <Button type="button" size="sm" variant="secondary" onClick={onMention}><Plus className="size-4" aria-hidden="true" />{t("map.selection.addToPrompt")}</Button>
+            {onSketch && <Button type="button" size="sm" variant="secondary" onClick={onSketch}>{t("sketch.sendSelection")}</Button>}
             <Button type="button" size="sm" variant="outline" onClick={() => setShowRows((value) => !value)}>{t("map.selection.editRows")}</Button>
             <Button type="button" size="sm" variant="ghost" onClick={onClear}><Eraser className="size-4" aria-hidden="true" />{t("map.selection.release")}</Button>
           </div>

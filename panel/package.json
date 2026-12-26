@@ -21,6 +21,7 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
+    "fabric": "^7.4.0",
     "cn": "^0.5.2",
     "i18next": "^27.1.1",
     "lucide-react": "^1.17.0",

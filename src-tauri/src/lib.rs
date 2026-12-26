@@ -613,6 +613,8 @@ pub fn run() {
             map_agent::map_agent_conversation_reset,
             map_agent::map_agent_conversation_rewind,
             map_agent::map_agent_source_state,
+            map_agent::sketch_map_info,
+            map_agent::sketch_map_render,
             map_agent::map_agent_render,
             map_agent::map_agent_export_image,
             map_agent::map_agent_export_image_save,

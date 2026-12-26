@@ -3,6 +3,7 @@ import i18n from "@/lib/i18n";
 import type { AttachmentDescriptor, ChatAttachment } from "@/lib/protocol";
 
 export const MAX_ATTACHMENTS_PER_TURN = 5;
+export class SketchPng extends File {}
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 // Claude and transcript-based providers check the file before base64 encoding.
 const MAX_CHAT_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -50,7 +51,7 @@ async function stageFile(
     if (bitmap) {
       try {
         previewUrl = await createImageThumbnail(bitmap).catch(() => undefined);
-        if (mode === "chat") {
+        if (mode === "chat" && !(file instanceof SketchPng)) {
           const upload = await compressChatImage(file, bitmap).catch(() => file);
           if (upload.size <= MAX_CHAT_IMAGE_BYTES) file = upload;
         }

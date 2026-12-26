@@ -1406,6 +1406,7 @@ export function createPanelStore(): PanelStore {
             mime: attachment.mime,
             kind: attachment.kind,
             size: attachment.size,
+            ...(attachment.sketchNote ? { sketchNote: attachment.sketchNote } : {}),
             ...(attachment.kind === "image" &&
             attachment.previewUrl?.startsWith("data:image/") === true
               ? { previewUrl: attachment.previewUrl }

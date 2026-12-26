@@ -18,6 +18,7 @@
  * and the RAG warmup state/timing (for the Header pill).
  */
 import i18n from "@/lib/i18n";
+import { withSketchNotes } from "./sketch/model";
 import { useTranslation } from "react-i18next";
 import {
   startTransition,
@@ -2315,7 +2316,7 @@ export default function App() {
             type: "plan_feedback",
             sessionId: slot.id,
             clientTurnId,
-            text: payload.text,
+            text: withSketchNotes(payload.text, payload.attachments),
             attachments: payload.attachments.map((attachment) => attachment.id),
             mentions: payload.mentions,
           });
@@ -2339,7 +2340,7 @@ export default function App() {
           type: "chat",
           sessionId: slot.id,
           clientTurnId,
-          text: payload.text,
+          text: withSketchNotes(payload.text, payload.attachments),
           attachments: payload.attachments.map((attachment) => attachment.id),
           mentions: payload.mentions,
           executionMode: payload.executionMode,
@@ -2416,7 +2417,7 @@ export default function App() {
         const result = await invoke<SteerPushResult>("chat_steer", {
           sessionId: slot.id,
           steerId,
-          text: payload.text,
+          text: withSketchNotes(payload.text, payload.attachments),
           attachments: payload.attachments.map((attachment) => attachment.id),
           mentions: payload.mentions,
         });

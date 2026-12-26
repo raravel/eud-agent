@@ -3170,6 +3170,114 @@ pub(crate) async fn map_source_state_inner(
     .await
 }
 
+// The main composer reads the saved project map without creating, adopting or
+// resetting a Map session. Never accept a path or session id from the webview.
+fn sketch_project(
+    service: &MapAgentService,
+    label: &str,
+) -> Result<Arc<crate::project_registry::ProjectHandle>, String> {
+    if !crate::project_launch::is_project_window(label) {
+        return Err("sketch_map_window".into());
+    }
+    service.registry.for_window(label)
+}
+
+#[tauri::command]
+pub async fn sketch_map_info(
+    window: tauri::WebviewWindow,
+    service: tauri::State<'_, MapAgentService>,
+) -> Result<serde_json::Value, String> {
+    let project = sketch_project(&service, window.label())?;
+    run_map_blocking("sketch map", move || {
+        let map = project.map_context()?.current()?;
+        Ok(json!({
+            "key": map.revision.file_sha256,
+            "width": map.revision.width,
+            "height": map.revision.height,
+            "locations": map.digest.locations,
+        }))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SketchCrop {
+    key: String,
+    x: u16,
+    y: u16,
+    width: u16,
+    height: u16,
+    scale: u8,
+    layers: Vec<String>,
+}
+
+impl SketchCrop {
+    fn validate(&self, key: &str, width: u16, height: u16) -> Result<(), String> {
+        if self.key != key {
+            return Err("sketch_map_changed".into());
+        }
+        if self.width == 0
+            || self.height == 0
+            || self.x.saturating_add(self.width) > width
+            || self.y.saturating_add(self.height) > height
+            || !matches!(self.scale, 1 | 2 | 4 | 8)
+            || self.layers.is_empty()
+            || self.layers.len() > 6
+            || !self.layers.iter().all(|layer| {
+                matches!(
+                    layer.as_str(),
+                    "terrain" | "doodads" | "sprites" | "units" | "buildings" | "locations"
+                )
+            })
+        {
+            return Err("sketch_map_crop".into());
+        }
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub async fn sketch_map_render(
+    window: tauri::WebviewWindow,
+    service: tauri::State<'_, MapAgentService>,
+    command: SketchCrop,
+) -> Result<tauri::ipc::Response, String> {
+    let project = sketch_project(&service, window.label())?;
+    let bytes = run_map_blocking("sketch render", move || {
+        command.render(&project.map_context()?)
+    })
+    .await?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+impl SketchCrop {
+    fn render(&self, context: &crate::map_context::MapContextService) -> Result<Vec<u8>, String> {
+        let map = context.current()?;
+        let revision = &map.revision;
+        self.validate(&revision.file_sha256, revision.width, revision.height)?;
+        let request = json!({
+            "schema": "eud-map-render/1", "mode": "region",
+            "x": self.x, "y": self.y, "width": self.width, "height": self.height,
+            "scale": self.scale, "layers": self.layers,
+        });
+        let image = isom::render_region(
+            &revision.source_path,
+            &map.starcraft_path,
+            request.to_string().as_bytes(),
+        )
+        .map_err(|error| format!("map render failed: {error}"))?;
+        let current = context.probe_current()?;
+        if current.source_path != revision.source_path
+            || current.mtime_ns != revision.mtime_ns
+            || current.file_size != map.source_file_size
+        {
+            return Err("sketch_map_changed".into());
+        }
+        encode_rgba_png(&image)
+    }
+}
+
 async fn run_map_blocking<T>(
     operation: &'static str,
     task: impl FnOnce() -> Result<T, String> + Send + 'static,
@@ -4084,6 +4192,48 @@ mod tileset_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires configured native project and StarCraft assets"]
+    fn sketch_renders_full_saved_map_and_crop_without_map_session() {
+        let roaming = PathBuf::from(std::env::var_os("APPDATA").unwrap());
+        let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+        let dirs = crate::config::DataDirs::from_bases(&roaming, &local);
+        let root = PathBuf::from(dirs.load_config().unwrap().project_path);
+        let context = crate::map_context::MapContextService::for_root(dirs, root);
+        let rev = context.current().unwrap().revision;
+        for (x, y, width, height, scale) in [(0, 0, rev.width, rev.height, 4), (3, 5, 12, 9, 1)] {
+            let png = SketchCrop {
+                key: rev.file_sha256.clone(),
+                x, y, width, height, scale,
+                layers: vec!["terrain".into(), "units".into(), "buildings".into()],
+            }
+            .render(&context)
+            .unwrap();
+            assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+            let pixels = |tiles: u16| u32::from(tiles) * 32 / u32::from(scale);
+            assert_eq!(png[16..20], pixels(width).to_be_bytes());
+            assert_eq!(png[20..24], pixels(height).to_be_bytes());
+        }
+    }
+
+    #[test]
+    fn sketch_crop_rejects_stale_and_out_of_bounds_requests() {
+        let mut crop = SketchCrop {
+            key: "saved".into(),
+            x: 4,
+            y: 3,
+            width: 28,
+            height: 29,
+            scale: 2,
+            layers: vec!["terrain".into()],
+        };
+        assert!(crop.validate("saved", 32, 32).is_ok());
+        assert!(crop.validate("new", 32, 32).is_err());
+        assert!(crop.validate("saved", 31, 32).is_err());
+        crop.scale = 0;
+        assert!(crop.validate("saved", 32, 32).is_err());
+    }
 
     #[test]
     fn map_chat_command_accepts_attachment_ids() {

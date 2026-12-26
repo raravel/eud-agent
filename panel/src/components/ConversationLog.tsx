@@ -22,6 +22,7 @@
  * jittering scroll. Instant pins the view to the bottom on arrival and keeps it
  * there while streaming. The store caps the log at 500 entries.
  */
+import { EditSketch } from "@/sketch/SketchButton";
 import i18n from "@/lib/i18n";
 import { useTranslation } from "react-i18next";
 import {
@@ -466,6 +467,7 @@ function renderLogEntry(entry: LogEntry, context: RowRenderContext) {
                       <ImageIcon className="size-3" />
                       <span className="max-w-40 truncate">{attachment.name}</span>
                       <span>{formatAttachmentSize(attachment.size)}</span>
+                      <EditSketch attachment={attachment} />
                     </figcaption>
                   </figure>
                 ) : (
@@ -474,6 +476,7 @@ function renderLogEntry(entry: LogEntry, context: RowRenderContext) {
                     className="flex max-w-56 items-center gap-2 rounded-lg border border-border/70 bg-background/40 px-2.5 py-2"
                     title={attachment.name}
                   >
+                    <EditSketch attachment={attachment} />
                     {attachment.kind === "image" ? (
                       <ImageIcon className="size-4 shrink-0 text-muted-foreground" />
                     ) : attachment.kind === "audio" ? (

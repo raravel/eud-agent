@@ -1,3 +1,4 @@
+import { EditSketch, SketchButton } from "@/sketch/SketchButton";
 import { useTranslation } from "react-i18next";
 import {
   useEffect,
@@ -74,6 +75,7 @@ export interface MapPromptDraft {
 }
 
 export interface MapPromptInputProps {
+  sketchMap?: import("@/sketch/model").SketchMap;
   turn: TurnState;
   /**
    * A request runs: Send then steers it (the request receives the message at
@@ -134,6 +136,7 @@ export function MapPromptInput({
   onSend,
   onCancel,
   onStageAttachment,
+  sketchMap,
   onDiscardAttachment,
   onModelSettingsChange,
   onModelSettingsReload,
@@ -452,6 +455,7 @@ export function MapPromptInput({
                   className="flex min-w-0 max-w-full items-center gap-2 rounded-lg border border-border bg-muted/45 p-1.5 pr-1 text-left"
                   title={attachment.name}
                 >
+                  <EditSketch attachment={attachment} />
                   {preview !== null ? (
                     <img
                       src={preview}
@@ -660,6 +664,10 @@ export function MapPromptInput({
                   )}
                   {t("map.prompt.attach")}
                 </PromptInputButton>
+                <SketchButton key={draftScope}
+                  disabled={attachmentInputDisabled} stage={onStageAttachment} discard={onDiscardAttachment}
+                  attachments={attachments} change={setAttachments}
+                  map={sketchMap} prompt={text} setPrompt={setText} />
               </>
             )}
             <PromptInputButton

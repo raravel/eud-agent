@@ -1,3 +1,4 @@
+import type { SketchMap } from "@/sketch/model";
 import { useTranslation } from "react-i18next";
 import { History, RotateCcw, TriangleAlert } from "lucide-react";
 
@@ -32,6 +33,7 @@ export interface MapConversationEntry extends LogEntry {
 }
 
 export interface MapAgentPanelProps {
+  sketchMap?: SketchMap;
   sessionName: string;
   conversation: MapConversationEntry[];
   turn: TurnState;
@@ -118,6 +120,7 @@ export function MapAgentPanel({
   onSend,
   onCancel,
   onStageAttachment,
+  sketchMap,
   onProjectFileSearch,
   onReadProjectFile,
   onDiscardAttachment,
@@ -255,6 +258,7 @@ export function MapAgentPanel({
         onSend={onSend}
         onCancel={onCancel}
         onStageAttachment={onStageAttachment}
+        sketchMap={sketchMap}
         onProjectFileSearch={onProjectFileSearch}
         onReadProjectFile={onReadProjectFile}
         onDiscardAttachment={onDiscardAttachment}
