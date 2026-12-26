@@ -114,6 +114,8 @@ pub struct AutonomousRunProgress {
     pub write_actions: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_build: Option<AutonomousBuildStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) map_checks: Option<crate::tool_exec::map_verification::MapChecks>,
     pub consecutive_no_progress: u32,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

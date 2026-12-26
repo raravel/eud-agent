@@ -4,6 +4,7 @@ use super::*;
 pub(super) struct BuildCheck {
     pub(super) initial: Option<String>,
     pub(super) retried: bool,
+    pub(super) map_retried: bool,
     pub(super) warning: Option<String>,
 }
 
@@ -16,19 +17,55 @@ impl BuildCheck {
     }
 }
 
+pub(super) enum CompletionIssue {
+    Build(String),
+    Map(String),
+    Warning(String),
+}
+
+impl CompletionIssue {
+    pub(super) fn blocker(&self) -> Option<String> {
+        match self {
+            Self::Build(reason) => Some(format!("{} {reason}", crate::tr!("engine.autonomous.build_required"))),
+            Self::Map(reason) => Some(format!(
+                "[map verification]\n{reason}\nInspect the existing diagnostics. Fix only problems within this request. Rebuild after changing inputs and rerun the affected checks. Do not change tests to hide failures or start another worker. Report remaining issues and distinguish emulation from in-game verification."
+            )),
+            Self::Warning(_) => None,
+        }
+    }
+
+    pub(super) fn warning(&self) -> String {
+        match self {
+            Self::Build(reason) => {
+                crate::tr!("engine.build.unverified", reason = reason).to_string()
+            }
+            Self::Map(reason) | Self::Warning(reason) => {
+                crate::tr!("engine.map_check.unverified", reason = reason).to_string()
+            }
+        }
+    }
+}
+
 impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
     /// Compare actual inputs, including edits from provider-native tools outside the journal.
     /// A worker's automatic continuation starts a new request *after* its edits.
-    pub(super) fn build_gap(&self, request_id: &str) -> Option<String> {
+    pub(super) fn completion_issue(&self, request_id: &str) -> Option<CompletionIssue> {
         let Ok(current) = self.runtime.current_project_revision() else {
-            return Some(crate::tr!("engine.build.unreadable").to_string());
+            return Some(CompletionIssue::Build(
+                crate::tr!("engine.build.unreadable").to_string(),
+            ));
         };
         let latest = self.runtime.latest_build_progress();
         if latest
             .as_ref()
             .is_some_and(|b| b.success && b.input_revision == current)
         {
-            return None;
+            let (blocking, reason) = self.runtime.map_checks()?.report()?;
+            return Some(if blocking {
+                CompletionIssue::Map(reason)
+            } else {
+                CompletionIssue::Warning(reason)
+            });
         }
         let changed = match &self.build_check.initial {
             Some(initial) => initial != &current,
@@ -46,13 +83,13 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
         if !changed && !self.runtime.sound_build_required() && !self.worker_build_pending() {
             return None;
         }
-        Some(match latest {
+        Some(CompletionIssue::Build(match latest {
             None => crate::tr!("engine.build.missing").to_string(),
             Some(build) if build.input_revision != current => {
                 crate::tr!("engine.build.stale").to_string()
             }
             Some(_) => crate::tr!("engine.build.failed").to_string(),
-        })
+        }))
     }
 
     fn worker_build_pending(&self) -> bool {
@@ -70,11 +107,26 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
         })
     }
 
-    pub(super) fn build_retry_turn(previous: &AgentTurnInput, reason: &str) -> AgentTurnInput {
-        AgentTurnInput {
-            text: format!(
+    pub(super) fn verification_retry(
+        &mut self,
+        previous: &AgentTurnInput,
+        issue: &CompletionIssue,
+    ) -> Option<AgentTurnInput> {
+        let text = match issue {
+            CompletionIssue::Build(reason) if !self.build_check.retried => {
+                self.build_check.retried = true;
+                format!(
                 "[build verification]\n{reason}\nRun build_run for the current integrated project. If the latest build failed, use its diagnostics to fix only errors within this request and rebuild. Preserve other sessions' work. Do not repeat completed edits or start another worker. If blocked, report the remaining problem. Give the final answer for the original request, including the verification result."
-            ),
+                )
+            }
+            CompletionIssue::Map(_) if !self.build_check.map_retried => {
+                self.build_check.map_retried = true;
+                issue.blocker()?
+            }
+            _ => return None,
+        };
+        Some(AgentTurnInput {
+            text,
             image_paths: Vec::new(),
             workspace_root: previous.workspace_root.clone(),
             workspace_temp: previous.workspace_temp.clone(),
@@ -82,6 +134,6 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
             native_tools_enabled: previous.native_tools_enabled,
             output_schema: None,
             forbid_tools: false,
-        }
+        })
     }
 }

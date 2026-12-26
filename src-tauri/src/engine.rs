@@ -477,6 +477,7 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
         run.progress.read_actions = read_actions;
         run.progress.write_actions = write_actions;
         run.progress.latest_build = self.runtime.latest_build_progress().map(Into::into);
+        run.progress.map_checks = self.runtime.map_checks();
         run.project_revision = self
             .runtime
             .current_project_revision()
@@ -926,11 +927,8 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
                             self.pause_autonomous_for_team_apply().await?;
                             return Ok(AgentTurnResult::Answer { text });
                         }
-                        if let Some(reason) = self.build_gap(&request_id) {
-                            let blocker = format!(
-                                "{} {reason}",
-                                crate::tr!("engine.autonomous.build_required")
-                            );
+                        let issue = self.completion_issue(&request_id);
+                        if let Some(blocker) = issue.as_ref().and_then(|issue| issue.blocker()) {
                             let reason = if self.compact_at_boundary().await? {
                                 crate::provider_runtime::IterationBoundaryReason::ContextPressure
                             } else {
@@ -964,6 +962,7 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
                             crate::autonomous::AutonomousRunStatus::Completed
                         };
                         self.finish_autonomous_run(status, None).await?;
+                        self.build_check.warning = issue.map(|issue| issue.warning());
                     } else if self.session_kind == crate::session::SessionKind::Eps
                         && self.worker_origin.is_none()
                         && turn.workspace_access == WorkspaceAccess::Write
@@ -973,26 +972,28 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
                         if let Some(markdown) = self.runtime.take_pending_plan(&request_id) {
                             return Ok(AgentTurnResult::Plan { markdown });
                         }
-                        if let Some(reason) = self.build_gap(&request_id) {
-                            if !self.build_check.retried
-                                && !self.runtime.ask_expired_for_request(&request_id)
-                                && !team::has_active_task(&self.session_store, &self.session_id)
+                        if let Some(issue) = self.completion_issue(&request_id) {
+                            let can_retry = !self.runtime.ask_expired_for_request(&request_id)
+                                && !team::has_active_task(&self.session_store, &self.session_id);
+                            if let Some(retry) = can_retry
+                                .then(|| self.verification_retry(&turn, &issue))
+                                .flatten()
                             {
-                                self.build_check.retried = true;
                                 self.try_update_active_session().await?;
                                 self.runtime
                                     .begin_iteration(&request_id)
                                     .map_err(AgentEngineError::new)?;
-                                turn = Self::build_retry_turn(&turn, &reason);
+                                turn = retry;
                                 self.absorb_steers(&mut turn);
                                 continue;
                             }
-                            let warning = crate::tr!("engine.build.unverified", reason = reason);
-                            self.build_check.warning = Some(warning.to_string());
-                            return Ok(AgentTurnResult::Answer {
-                                text: format!("{warning}\n\n{text}"),
-                            });
+                            self.build_check.warning = Some(issue.warning());
                         }
+                    }
+                    if let Some(warning) = &self.build_check.warning {
+                        return Ok(AgentTurnResult::Answer {
+                            text: format!("{warning}\n\n{text}"),
+                        });
                     }
                     return Ok(AgentTurnResult::Answer { text });
                 }
@@ -1436,6 +1437,9 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
                 None
             },
         );
+        if let Some(initial) = &self.build_check.initial {
+            self.runtime.start_map_checks(&request_id, initial);
+        }
         self.execution_mode = execution_mode;
         self.autonomous_policy = autonomous_policy.clone();
         self.autonomous_pause_requested
@@ -11882,6 +11886,112 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn map_gate_retries_hang_after_separate_build_retry() {
+        let (mut engine, driver, _cancel) = generation_engine(
+            test_session,
+            ["first", "built", "still stuck"]
+                .into_iter()
+                .map(|text| AgentTurnResult::Answer { text: text.into() })
+                .collect(),
+        );
+        let runtime = engine.runtime.clone();
+        let next = driver.clone();
+        driver.before_next_foreground(move || {
+            fs::write(
+                runtime.project_root().unwrap().join("src/main.eps"),
+                b"// edit",
+            )
+            .unwrap();
+            let id = runtime.current_request_id().unwrap();
+            next.before_next_foreground(move || {
+                record_fixture_build(&runtime, true);
+                runtime
+                    .record_map_check(&id, Some(&serde_json::json!({"status":"hang","frame":7})));
+            });
+        });
+        engine.chat(plain_request("edit")).await.unwrap();
+        let prompts = driver.prompts();
+        assert_eq!(prompts.len(), 3);
+        assert!(prompts[1].contains("[build verification]"));
+        assert!(prompts[2].contains("hang"));
+        assert!(engine
+            .sink
+            .events()
+            .iter()
+            .any(|e| matches!(e, EngineEvent::Answer(a)
+            if a.build_warning.as_deref().is_some_and(|w| w.contains("hang") && w.contains('7')))));
+    }
+
+    #[tokio::test]
+    async fn map_gate_unsupported_warns_without_retry_in_both_modes() {
+        for mode in [
+            crate::autonomous::ExecutionMode::default(),
+            crate::autonomous::ExecutionMode::Autonomous,
+        ] {
+            let (mut engine, driver, _cancel) = generation_engine(
+                test_session,
+                vec![AgentTurnResult::Answer {
+                    text: "done".into(),
+                }],
+            );
+            let runtime = engine.runtime.clone();
+            driver.before_next_foreground(move || {
+                record_fixture_build(&runtime, true);
+                let id = runtime.current_request_id().unwrap();
+                runtime.record_map_check(&id, Some(&serde_json::json!({"status":"unsupported"})));
+            });
+            let mut request = plain_request("build");
+            request.execution_mode = mode;
+            engine.chat(request).await.unwrap();
+            assert_eq!(driver.prompts().len(), 1);
+            assert!(engine.last_answer.contains(
+                crate::tr!("engine.map_check.unsupported")
+                    .to_string()
+                    .as_str()
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn map_gate_autonomous_continues_after_desync_and_accepts_clean_rebuild() {
+        let (mut engine, driver, _cancel) = generation_engine(
+            test_session,
+            vec![
+                AgentTurnResult::Answer {
+                    text: "first".into(),
+                },
+                AgentTurnResult::Answer {
+                    text: "verified".into(),
+                },
+            ],
+        );
+        let runtime = engine.runtime.clone();
+        let next = driver.clone();
+        driver.before_next_foreground(move || {
+            record_fixture_build(&runtime, true);
+            let id = runtime.current_request_id().unwrap();
+            runtime.record_map_check(
+                &id,
+                Some(&serde_json::json!({"status":"desync","frame":19})),
+            );
+            next.before_next_foreground(move || {
+                record_fixture_build(&runtime, true);
+                runtime.record_map_check(&id, Some(&serde_json::json!({"status":"ok"})));
+            });
+        });
+        let mut request = plain_request("build");
+        request.execution_mode = crate::autonomous::ExecutionMode::Autonomous;
+        engine.chat(request).await.unwrap();
+        assert_eq!(driver.prompts().len(), 2);
+        assert!(driver.prompts()[1].contains("desync"));
+        assert_eq!(
+            engine.autonomous_run().unwrap().status,
+            crate::autonomous::AutonomousRunStatus::Completed
+        );
+        assert_eq!(engine.last_answer, "verified");
+    }
+
+    #[tokio::test]
     async fn build_gate_recovers_a_failed_build_on_the_same_request() {
         let (mut engine, driver, _cancel) = generation_engine(
             test_session,
@@ -12263,7 +12373,7 @@ mod tests {
             "src/main.eps",
         );
 
-        assert!(engine.build_gap(request_id).is_some());
+        assert!(engine.completion_issue(request_id).is_some());
 
         let revision = engine.runtime.current_project_revision().unwrap();
         engine
@@ -12282,10 +12392,10 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(engine.build_gap(request_id), None);
+        assert!(engine.completion_issue(request_id).is_none());
         let root = engine.runtime.project_root().unwrap();
         fs::write(root.join("maps/source.scx"), b"edited map").unwrap();
-        assert!(engine.build_gap(request_id).is_some());
+        assert!(engine.completion_issue(request_id).is_some());
         fs::remove_dir_all(base).ok();
     }
 

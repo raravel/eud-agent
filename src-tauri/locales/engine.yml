@@ -266,6 +266,36 @@ engine.build.unreadable:
 engine.build.unverified:
   ko: "미검증 — %{reason} 변경 사항은 유지했습니다. 플레이 전에 다시 빌드하세요."
   en: "Unverified — %{reason} Changes were kept. Rebuild before playing."
+engine.map_check.runtime:
+  ko: "에뮬레이터 실행 실패 (%{detail})"
+  en: "Emulator run failed (%{detail})"
+engine.map_check.unavailable:
+  ko: 맵 실행 검사가 꺼져 있거나 설치되지 않아 실행하지 않았습니다.
+  en: The emulator check is disabled or unavailable and did not run.
+engine.map_check.unsupported:
+  ko: 에뮬레이터가 지원하지 않는 동작입니다. 실제 게임에서 확인하세요.
+  en: The emulator does not support this behavior. Check it in game.
+engine.map_check.timeout:
+  ko: 시간 제한으로 맵 실행 검사를 마치지 못했습니다.
+  en: The emulator check ran out of time.
+engine.map_check.error:
+  ko: 검사 도구 오류로 맵 실행 결과를 확인하지 못했습니다.
+  en: A test runner error prevented verification.
+engine.map_check.inconclusive:
+  ko: 맵 테스트 결과로는 통과 여부를 판단할 수 없습니다.
+  en: The map test result was inconclusive.
+engine.map_check.unknown:
+  ko: 테스트가 실패했습니다. 이번 변경과의 관련성은 확인되지 않았습니다.
+  en: The test failed. Its connection to this change is unconfirmed.
+engine.map_check.failed:
+  ko: 관련 맵 테스트가 실패했습니다.
+  en: A related map test failed.
+engine.map_check.rerun:
+  ko: 이전에 실패한 실행 검사를 최신 빌드에서 다시 확인해야 합니다.
+  en: The previously failing check needs to run on the latest build.
+engine.map_check.unverified:
+  ko: "맵 실행 미검증 — %{reason}"
+  en: "Map execution unverified — %{reason}"
 engine.autonomous.team_pending:
   ko: 팀 맵 작업이 아직 끝나지 않았습니다. 후보가 준비되면 자동으로 이어서 진행하며, 후보가 이미 준비된 경우 맵 창에서 적용·폐기하거나 계속을 누르면 AI가 후보를 검토합니다.
   en: The team Map task has not finished. It continues by itself once the candidate is ready; if the candidate is already ready, apply or discard it in the Map window, or press Continue to have the AI review it.

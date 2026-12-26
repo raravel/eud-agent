@@ -3642,6 +3642,9 @@ impl SessionToolRuntime {
             progress.write_actions,
             progress.latest_build.clone().map(Into::into),
         );
+        if let Some(checks) = &progress.map_checks {
+            state.map_checks = checks.clone();
+        }
         Ok(())
     }
 
@@ -5637,7 +5640,7 @@ impl SessionToolRuntime {
             "plugin_edit" => self.plugin_edit(request_id, args),
             "plugin_remove" => self.plugin_remove(request_id, args),
             "plugin_move" => self.plugin_move(request_id, args),
-            tools::MAP_TEST_RUN_TOOL => self.map_test_run(args),
+            tools::MAP_TEST_RUN_TOOL => self.map_test_run(request_id, args),
             tools::BUILD_RUN_TOOL => {
                 let started = Instant::now();
                 let project_id = self
@@ -5679,11 +5682,13 @@ impl SessionToolRuntime {
                     .then(|| PathBuf::from(&result.artifacts.output_map));
                 let mut value = build_run_observation(result)?;
                 if let Some(map) = checked_map {
-                    if let Some(runtime) = self.map_runtime_check(
+                    let runtime = self.map_runtime_check(
                         &map,
                         started,
                         bridge.as_ref().map(ProcessCancellationBridge::token),
-                    ) {
+                    );
+                    self.record_map_check(request_id, runtime.as_ref());
+                    if let Some(runtime) = runtime {
                         value
                             .as_object_mut()
                             .ok_or_else(|| "failed to serialize build result object".to_string())?
@@ -7497,7 +7502,7 @@ impl SessionToolRuntime {
 
     /// `map_test_run`: plays the current revision's last successful build with the project's tests
     /// (`.test.js`, and the older `.mtest` scripts).
-    fn map_test_run(&self, args: &Value) -> Result<Value, String> {
+    fn map_test_run(&self, request_id: &str, args: &Value) -> Result<Value, String> {
         let started = tool_call_started();
         if !crate::map_test::available() {
             return Err("맵 실행 테스트가 꺼져 있거나 설치되지 않았습니다. 사용자가 설정 → 컴파일에서 맵 실행 테스트를 켜야 합니다.".to_string());
@@ -7602,7 +7607,9 @@ impl SessionToolRuntime {
         for run in runs {
             let label = run.as_ref().map(|(relative, _)| relative.clone());
             let Some(time_limit) = map_test_time_limit(started) else {
-                results.push(json!({"path": label, "result": "not_run", "reason": "time_budget"}));
+                let skipped = json!({"path": label, "result": "not_run", "reason": "time_budget"});
+                self.record_map_test(request_id, &revision, &skipped, None);
+                results.push(skipped);
                 continue;
             };
             let shots_dir = label.as_deref().map(|label| shots_dir_for(&root, label));
@@ -7632,14 +7639,18 @@ impl SessionToolRuntime {
                     .filter(|players| *players >= 2),
                 desync_dir: desync_dir.as_deref(),
             };
-            let mut report = if let Some(debug) = args.get("debug").filter(|v| !v.is_null()) {
+            let hash = request.script.and_then(|path| crate::bootstrap::sha256_file(path).ok());
+            let report = if let Some(debug) = args.get("debug").filter(|v| !v.is_null()) {
                 if frames.is_none() && path.is_none() {
                     return Err("debug에는 frames 또는 단일 테스트 path가 필요합니다.".into());
                 }
-                crate::map_test::debug::execute(&self.services.dirs, &root, &request, token, debug.clone(), None)?
+                crate::map_test::debug::execute(&self.services.dirs, &root, &request, token, debug.clone(), None)
             } else {
-                crate::map_test::run(&self.services.dirs, &request, token)?
+                crate::map_test::run(&self.services.dirs, &request, token)
             };
+            let mut report = report.inspect_err(|_| {
+                self.record_map_test(request_id, &revision, &json!({"path": label, "result":"error"}), None);
+            })?;
             if let Some(runtime) = report.get_mut("runtime") {
                 relativize_desync_dumps(runtime, &root);
             }
@@ -7647,6 +7658,7 @@ impl SessionToolRuntime {
                 Some(label) => crate::map_test::test_report_for_model(&label, &report),
                 None => crate::map_test::plain_report_for_model(&report),
             };
+            self.record_map_test(request_id, &revision, &observation, hash);
             if let Some(mut debug) = report.get_mut("debug").map(Value::take) {
                 if let Some(rows) = debug["timeline"].as_array_mut() {
                     let stride = rows.len().div_ceil(12).max(1);
@@ -8579,6 +8591,8 @@ fn epmap_beside(map: &Path) -> Option<PathBuf> {
     let epmap = PathBuf::from(epmap);
     epmap.is_file().then_some(epmap)
 }
+
+pub(crate) mod map_verification;
 
 /// Whether a project path names a map test: a JavaScript test (`NAME.test.js`) or an older `.mtest` script.
 fn is_map_test_file(path: &str) -> bool {

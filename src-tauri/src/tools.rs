@@ -358,6 +358,7 @@ pub struct RequestState {
     seen_doc_ids: BTreeSet<u64>,
     completed_searches: BTreeMap<String, BTreeSet<u64>>,
     build_history: VecDeque<BuildProgress>,
+    pub(crate) map_checks: crate::tool_exec::map_verification::MapChecks,
     blocked_build_revision: Option<String>,
 }
 
@@ -388,6 +389,7 @@ impl RequestState {
             seen_doc_ids: BTreeSet::new(),
             completed_searches: BTreeMap::new(),
             build_history: VecDeque::with_capacity(BUILD_PROGRESS_HISTORY),
+            map_checks: Default::default(),
             blocked_build_revision: None,
         }
     }
