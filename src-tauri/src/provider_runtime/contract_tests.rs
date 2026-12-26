@@ -5,6 +5,8 @@ mod concurrency;
 mod direct_size;
 mod direct_steer;
 mod direct_write_transition;
+#[cfg(windows)]
+mod eud_eval;
 mod fixtures;
 mod live;
 mod live_smoke;
