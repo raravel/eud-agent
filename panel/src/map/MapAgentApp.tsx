@@ -28,7 +28,7 @@ import type {
   BackendSessionActivity,
   SessionMeta,
 } from "@/lib/protocol";
-import { discardAttachment, isAudioPath, stageAttachment } from "@/lib/attachments";
+import { discardAttachment, isAudioPath, stageAttachment, stageOriginalAttachment } from "@/lib/attachments";
 import { createProjectFileSource } from "@/lib/projectFiles";
 import {
   attentionNotify,
@@ -2069,7 +2069,7 @@ export default function MapAgentApp() {
       let attachment: ChatAttachment | null = null;
       try {
         sourceBitmap = await createImageBitmap(file);
-        attachment = await stageAttachment(file);
+        attachment = await stageOriginalAttachment(file);
         if (attachment.kind !== "image") {
           throw new Error(i18n.t("map.app.imageType"));
         }

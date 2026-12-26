@@ -2,6 +2,7 @@
   "attachments": {
     "empty": "Empty files can't be attached: {{name}}",
     "imageTooLarge": "Images must be 10 MB or smaller: {{name}}",
+    "chatImageTooLarge": "{{name}} exceeds the 5 MiB limit at its original resolution. Capture just the area you need or choose a smaller file.",
     "audioTooLarge": "Audio files must be 64 MB or smaller: {{name}}",
     "textTooLarge": "Text and code files must be 512 KB or smaller: {{name}}"
   },

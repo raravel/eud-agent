@@ -2,6 +2,7 @@
   "attachments": {
     "empty": "빈 첨부 파일은 사용할 수 없습니다: {{name}}",
     "imageTooLarge": "이미지 파일은 10MB 이하여야 합니다: {{name}}",
+    "chatImageTooLarge": "{{name}} 파일은 원본 해상도에서 5MiB를 초과해 첨부할 수 없습니다. 필요한 부분만 캡처하거나 더 작은 파일을 선택해 주세요.",
     "audioTooLarge": "오디오 파일은 64MB 이하여야 합니다: {{name}}",
     "textTooLarge": "텍스트/코드 파일은 512KB 이하여야 합니다: {{name}}"
   },
