@@ -61,7 +61,7 @@ int wmain(int argc, wchar_t **argv) {
     auto config = whisper_context_default_params();
     config.use_gpu = true;
     config.gpu_device = gpu;
-    auto ctx = whisper_init_from_file_with_params("../ggml-large-v3-turbo-q5_0.bin", config);
+    auto ctx = whisper_init_from_file_with_params("ggml-large-v3-turbo-q5_0.bin", config);
     if (!ctx) return 7;
     auto params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
     params.language = wcscmp(argv[1], L"ko") == 0 ? "ko" : "en";

@@ -2,7 +2,12 @@
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
     "resources": {
-      "resources/dictation": "dictation",
+      "resources/dictation/whisper-cli.exe": "dictation/whisper-cli.exe",
+      "resources/dictation/whisper.dll": "dictation/whisper.dll",
+      "resources/dictation/ggml.dll": "dictation/ggml.dll",
+      "resources/dictation/ggml-base.dll": "dictation/ggml-base.dll",
+      "resources/dictation/ggml-cpu.dll": "dictation/ggml-cpu.dll",
+      "resources/dictation/vulkan": "dictation/vulkan",
       "dictation-LICENSE.txt": "dictation/LICENSE.txt",
       "resources/eud-editor-compat": "native/eud-editor-compat",
       "../vendor/ffmpeg/manifest.json": "vendor/ffmpeg/manifest.json",

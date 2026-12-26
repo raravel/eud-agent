@@ -2034,6 +2034,7 @@ mod tests {
     }
 
     fn place_rag_asset(dirs: &DataDirs) -> crate::config::AssetSpec {
+        crate::bootstrap::place_test_whisper(dirs);
         fs::create_dir_all(dirs.rag_dir()).unwrap();
         fs::write(dirs.rag_dir().join(RAG_INDEX_FILENAME), b"hello").unwrap();
         let uv_dir = dirs.managed_uv_dir(crate::bootstrap::MANAGED_UV_VERSION);

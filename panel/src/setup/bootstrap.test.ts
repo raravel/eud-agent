@@ -18,6 +18,15 @@ import { describe, it, expect } from "vitest";
 import { bootstrapView } from "@/setup/bootstrap";
 
 describe("bootstrapView", () => {
+  it("shows Whisper download progress and verification", () => {
+    expect(bootstrapView(42, "downloading Whisper Turbo")).toEqual({
+      pct: 42,
+      label: "받아쓰기 모델 다운로드 중… (Whisper Turbo, 548MB)",
+      phase: "downloading",
+    });
+    expect(bootstrapView(100, "verifying Whisper Turbo").phase).toBe("verifying");
+  });
+
   it("uses the Korean setup-preparing label when detail is undefined", () => {
     expect(bootstrapView(null, undefined)).toEqual({
       pct: null,

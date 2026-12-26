@@ -10,6 +10,7 @@ static INFERENCE: Semaphore = Semaphore::const_new(1);
 #[tauri::command]
 pub async fn transcribe_dictation(
     app: tauri::AppHandle,
+    state: tauri::State<'_, crate::ipc::AppManaged>,
     request: Request<'_>,
 ) -> Result<String, String> {
     let InvokeBody::Raw(pcm) = request.body() else {
@@ -31,10 +32,14 @@ pub async fn transcribe_dictation(
         .join("dictation");
     let _permit = INFERENCE.try_acquire().map_err(|_| "busy")?;
     validate_pcm(pcm)?;
-    tokio::time::timeout(Duration::from_secs(180), recognize(&dir, language, pcm))
-        .await
-        .map_err(|_| "timeout")?
-        .map_err(|e| e.to_string())
+    let models = state.dirs().models_dir();
+    tokio::time::timeout(
+        Duration::from_secs(180),
+        recognize(&dir, &models, language, pcm),
+    )
+    .await
+    .map_err(|_| "timeout")?
+    .map_err(|e| e.to_string())
 }
 
 fn validate_pcm(pcm: &[u8]) -> Result<(), String> {
@@ -61,7 +66,12 @@ fn encode_wav(pcm: &[u8]) -> Vec<u8> {
     wav
 }
 
-async fn recognize(dir: &Path, language: &str, pcm: &[u8]) -> std::io::Result<String> {
+async fn recognize(
+    dir: &Path,
+    models: &Path,
+    language: &str,
+    pcm: &[u8],
+) -> std::io::Result<String> {
     let prompt = if language == "ko" {
         "스타크래프트 유닛과 트리거, 로케이션. EUD, epScript, eudplib, CreateUnit, SetDeaths, EUDVariable, CUnit, EPD."
     } else {
@@ -69,13 +79,13 @@ async fn recognize(dir: &Path, language: &str, pcm: &[u8]) -> std::io::Result<St
     };
     let gpu_dir = dir.join("vulkan");
     let mut gpu = Command::new(gpu_dir.join("dictation-vulkan.exe"));
-    gpu.current_dir(&gpu_dir).args([language, prompt]);
+    gpu.current_dir(models).args([language, prompt]);
     let timeout = Duration::from_secs(20 + pcm.len() as u64 / 32000);
     let mut cmd = Command::new(dir.join("whisper-cli.exe"));
     // A non-dash output stem enables the stdout segment callback for stdin on Windows.
-    cmd.current_dir(dir).args([
+    cmd.current_dir(models).args([
         "-m",
-        "ggml-large-v3-turbo-q5_0.bin",
+        crate::bootstrap::WHISPER_MODEL_FILENAME,
         "-l",
         language,
         "-nt",

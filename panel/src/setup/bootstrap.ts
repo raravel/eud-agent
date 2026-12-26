@@ -45,6 +45,15 @@ export function bootstrapView(
     };
   }
 
+  if (lower === "downloading whisper turbo" || lower === "verifying whisper turbo") {
+    const verifying = lower.startsWith("verifying");
+    return {
+      pct: normalizePct(pct),
+      label: verifying ? i18n.t("setup.bootstrap.whisperVerify") : i18n.t("setup.bootstrap.whisperDownload"),
+      phase: verifying ? "verifying" : "downloading",
+    };
+  }
+
   // These details are emitted by the managed euddraft installer. Keep the
   // backend's short state machine out of the UI while retaining useful asset
   // details (for example, model names) for the existing bootstrap screen.

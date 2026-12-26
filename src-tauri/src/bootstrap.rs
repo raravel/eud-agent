@@ -1895,7 +1895,49 @@ pub async fn fetch_release_manifest() -> anyhow::Result<AssetSpec> {
     parse_release_manifest(&bytes)
 }
 
-/// True when either asset is missing/corrupt and a first-run install is required.
+pub const WHISPER_MODEL_FILENAME: &str = "ggml-large-v3-turbo-q5_0.bin";
+const WHISPER_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin";
+const WHISPER_SHA256: &str = "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2";
+const WHISPER_BYTES: u64 = 574_041_195;
+
+// Only publish verified downloads. Avoid hashing 548 MiB on each setup status query.
+fn whisper_ready(dirs: &DataDirs) -> bool {
+    dirs.models_dir()
+        .join(WHISPER_MODEL_FILENAME)
+        .metadata()
+        .is_ok_and(|m| m.is_file() && m.len() == WHISPER_BYTES)
+}
+
+async fn ensure_whisper(
+    dirs: &DataDirs,
+    emitter: &(dyn ProgressEmitter + Send + Sync),
+) -> anyhow::Result<()> {
+    if whisper_ready(dirs) {
+        return Ok(());
+    }
+    let models = dirs.models_dir();
+    fs::create_dir_all(&models)?;
+    let path = models.join(WHISPER_MODEL_FILENAME);
+    let tmp = with_tmp_suffix(&path);
+    emitter.emit("bootstrap", 0, "downloading Whisper Turbo");
+    if let Err(error) = download_to_tmp(WHISPER_URL, &tmp, "Whisper Turbo", emitter).await {
+        let _ = fs::remove_file(&tmp);
+        return Err(error);
+    }
+    emitter.emit("bootstrap", 100, "verifying Whisper Turbo");
+    tokio::task::spawn_blocking(move || verify_and_place(&tmp, &path, WHISPER_SHA256)).await?
+}
+
+#[cfg(test)]
+pub(crate) fn place_test_whisper(dirs: &DataDirs) {
+    fs::create_dir_all(dirs.models_dir()).unwrap();
+    File::create(dirs.models_dir().join(WHISPER_MODEL_FILENAME))
+        .unwrap()
+        .set_len(WHISPER_BYTES)
+        .unwrap();
+}
+
+/// True when a required first-run asset is missing or out of date.
 ///
 /// Pure (filesystem-probe + hash only) so the setup screen can branch on it without any
 /// network. Empty specs (a first-run `config.json` with no manifest) report `true`.
@@ -1906,10 +1948,10 @@ pub fn needs_bootstrap(dirs: &DataDirs, config: &crate::config::Config) -> bool 
         // sha256 matches — the runtime loader requires the v2 format (feature 17).
         || config.rag_index.version != REQUIRED_RAG_INDEX_VERSION
         || config.model.name.is_empty()
+        || (cfg!(windows) && !whisper_ready(dirs))
 }
 
-/// Run the full first-run install: fetch + verify + atomically place the bge-m3 model
-/// (fastembed HF cache) and the RAG index (GitHub Release), reporting progress.
+/// Install the RAG index, bge-m3, Windows dictation model and audio tools.
 ///
 /// Each asset is skipped when already `Present`. The model fetch is blocking (ONNX init),
 /// so it runs on a blocking task; the RAG index streams over async HTTP. NOT unit-tested —
@@ -1923,6 +1965,9 @@ pub async fn bootstrap_assets(
     // fastembed is synchronous/CPU-bound; keep the async runtime free.
     let dirs2 = dirs.clone();
     tokio::task::block_in_place(|| ensure_model(&dirs2, emitter))?;
+    if cfg!(windows) {
+        ensure_whisper(dirs, emitter).await?;
+    }
     if let Err(error) = ensure_ffmpeg(dirs, emitter).await {
         eprintln!("eud-agent: managed audio converter bootstrap failed: {error}");
         emitter.emit(
@@ -2281,6 +2326,26 @@ mod manifest {
 
     /// Everything present AND pinned to the required v5 version (model name set) ->
     /// no bootstrap needed.
+    #[tokio::test]
+    #[ignore = "downloads the full Whisper Turbo model from Hugging Face"]
+    async fn whisper_download_and_offline_reuse() {
+        struct Progress(std::sync::atomic::AtomicBool);
+        impl ProgressEmitter for Progress {
+            fn emit(&self, _: &str, _: u8, _: &str) {
+                self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        let base = unique_temp_dir("whisper-download");
+        let dirs = DataDirs::from_bases(&base.join("roaming"), &base.join("local"));
+        let progress = Progress(Default::default());
+        ensure_whisper(&dirs, &progress).await.unwrap();
+        assert!(whisper_ready(&dirs));
+        assert!(progress.0.swap(false, std::sync::atomic::Ordering::Relaxed));
+        ensure_whisper(&dirs, &progress).await.unwrap();
+        assert!(!progress.0.load(std::sync::atomic::Ordering::Relaxed));
+        fs::remove_dir_all(base).unwrap();
+    }
+
     #[test]
     fn needs_bootstrap_false_when_present_and_v5() {
         let base = unique_temp_dir("needs-v5-ok");
@@ -2301,6 +2366,12 @@ mod manifest {
             ..Default::default()
         };
 
+        if cfg!(windows) {
+            assert!(needs_bootstrap(&dirs, &config));
+            fs::write(dirs.models_dir().join(WHISPER_MODEL_FILENAME), b"partial").unwrap();
+            assert!(needs_bootstrap(&dirs, &config));
+            place_test_whisper(&dirs);
+        }
         assert!(
             !needs_bootstrap(&dirs, &config),
             "present asset pinned to v5 with a model name must not need bootstrap"

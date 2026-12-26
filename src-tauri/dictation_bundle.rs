@@ -30,13 +30,6 @@ pub fn stage(root: &Path) {
     let cache = root.join("../target/whisper");
     fs::create_dir_all(&out).unwrap();
     fs::create_dir_all(&cache).unwrap();
-    let model = out.join("ggml-large-v3-turbo-q5_0.bin");
-    println!("cargo:rerun-if-changed={}", model.display());
-    fetch(
-        &model,
-        "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
-        "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
-    );
     let zip = cache.join("whisper-1.8.2.zip");
     fetch(
         &zip,
@@ -81,7 +74,8 @@ fn stage_vulkan(root: &Path, cache: &Path, out: &Path) {
         &format!("https://codeload.github.com/ggml-org/whisper.cpp/zip/{REV}"),
         "b11e0931fc90e3186c196f2fb3845a8018a8335db8e31fd03c559adb2bbce084",
     );
-    let build = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let build = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("dictation");
+    fs::create_dir_all(&build).unwrap();
     let source = format!("whisper.cpp-{REV}");
     run(Command::new(host_tool("tar"))
         .arg("-xmf")
