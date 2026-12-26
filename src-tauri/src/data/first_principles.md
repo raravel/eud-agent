@@ -94,7 +94,12 @@ that build of StarCraft.
   projectile can reach a second target before the first. (crash)
 - [#48] NEVER add any button to button set 228. (crash)
 
-## Map-data placement hazards (warn the user; verify before BUILD)
+## Map-data placement hazards
+
+Before building, verify hazards relevant to the placements or terrain being changed,
+or to a reported symptom. Warn about known hazards. A build alone does not require a
+map audit. For isolated DAT edits, check affected DAT rules and preserve other data;
+do not scan unrelated units or terrain.
 
 - [#1] A building straddling the map's outermost boundary crashes the game.
 - [#4] In Remastered, drag-multi-selecting unit-ized IDs 131 (Hatchery)–227

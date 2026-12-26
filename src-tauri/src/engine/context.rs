@@ -151,19 +151,21 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
         }
         let reference_context = (!self.config.rag_hits.is_empty())
             .then(|| reference_context_section(&self.config.rag_hits));
-        let selected_guidance =
-            if self.worker_origin.is_none() || self.runtime.worker_profile().can_write() {
-                prompts::selected_task_guidance(&[
-                    user_text,
-                    &project_state,
-                    project_map.as_deref().unwrap_or(""),
-                    &task_snapshot,
-                    resolved_mentions.unwrap_or(""),
-                    replay.as_deref().unwrap_or(""),
-                ])
-            } else {
-                None
-            };
+        let selected_guidance = prompts::session_task_guidance(
+            &[
+                user_text,
+                &project_state,
+                project_map.as_deref().unwrap_or(""),
+                &task_snapshot,
+                resolved_mentions.unwrap_or(""),
+                replay.as_deref().unwrap_or(""),
+            ],
+            self.worker_origin
+                .as_ref()
+                .map(|_| self.runtime.worker_profile()),
+            resolved_mentions,
+            &[&task_snapshot, replay.as_deref().unwrap_or("")],
+        );
         let mut assembly = crate::context_state::assemble_context(
             &record.context_state,
             crate::context_state::ContextAssemblyInput {
