@@ -671,6 +671,7 @@ mod tests {
                     cancelled: false,
                     commits: vec!["abc123".to_string()],
                     changed_files: vec!["src/menu.eps".to_string()],
+                    build_inputs_changed: true,
                     build_ok: Some(true),
                     error: None,
                 })

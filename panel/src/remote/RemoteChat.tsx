@@ -169,7 +169,7 @@ function applyMessage(
       store.contextUsageReceived(msg.tokenUsage);
       return;
     case "answer":
-      store.answerReceived(msg.text);
+      store.answerReceived(msg.text, msg.buildWarning);
       return;
     case "ask":
       if (msg.status === "expired") store.askExpired(msg.requestId);

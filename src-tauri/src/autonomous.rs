@@ -144,6 +144,9 @@ pub struct AutonomousRunState {
     pub request_id: String,
     pub project_id: String,
     pub client_turn_id: String,
+    /// Unlike project_revision (the latest checkpoint), this survives iterations unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_project_revision: Option<String>,
     pub project_revision: String,
     pub policy: AutonomousRunPolicy,
     pub progress: AutonomousRunProgress,
@@ -180,6 +183,7 @@ impl AutonomousRunState {
             goal,
             request_id,
             project_id,
+            initial_project_revision: Some(project_revision.clone()),
             project_revision,
             policy,
             progress: AutonomousRunProgress::default(),

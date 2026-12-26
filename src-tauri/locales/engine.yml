@@ -251,6 +251,21 @@ engine.autonomous.commit_subject:
 engine.autonomous.build_required:
   ko: 현재 runtime revision의 성공한 build_run이 없어 장시간 작업을 완료할 수 없습니다.
   en: The long-running task cannot complete because there is no successful build_run for the current runtime revision.
+engine.build.missing:
+  ko: 변경 후 빌드 결과가 없습니다.
+  en: No build result is available for these changes.
+engine.build.failed:
+  ko: 현재 프로젝트의 빌드가 실패했습니다.
+  en: The current project failed to build.
+engine.build.stale:
+  ko: 마지막 빌드 이후 프로젝트가 변경됐습니다.
+  en: The project changed after the last build.
+engine.build.unreadable:
+  ko: 현재 빌드 입력을 확인할 수 없습니다.
+  en: The current build inputs could not be checked.
+engine.build.unverified:
+  ko: "미검증 — %{reason} 변경 사항은 유지했습니다. 플레이 전에 다시 빌드하세요."
+  en: "Unverified — %{reason} Changes were kept. Rebuild before playing."
 engine.autonomous.team_pending:
   ko: 팀 맵 작업이 아직 끝나지 않았습니다. 후보가 준비되면 자동으로 이어서 진행하며, 후보가 이미 준비된 경우 맵 창에서 적용·폐기하거나 계속을 누르면 AI가 후보를 검토합니다.
   en: The team Map task has not finished. It continues by itself once the candidate is ready; if the candidate is already ready, apply or discard it in the Map window, or press Continue to have the AI review it.

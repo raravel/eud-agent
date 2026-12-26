@@ -15,6 +15,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+mod build_completion;
 mod context;
 #[cfg(test)]
 mod context_tests;
@@ -290,6 +291,7 @@ pub(crate) struct AgentEngine<R: RuntimeExecutor, S: EventSink> {
     plan_revision: u32,
     current_plan_markdown: Option<String>,
     current_request_id: Option<String>,
+    build_check: build_completion::BuildCheck,
     current_client_turn_id: Option<String>,
     current_user_text: String,
     last_answer: String,
@@ -395,6 +397,7 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
             plan_revision: 0,
             current_plan_markdown: None,
             current_request_id: None,
+            build_check: Default::default(),
             current_client_turn_id: None,
             current_user_text: String::new(),
             last_answer: String::new(),
@@ -563,29 +566,6 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
             .await;
         self.persist_autonomous_run(run).await?;
         Ok(should_continue)
-    }
-
-    fn autonomous_completion_blocker(&self) -> Result<Option<String>, AgentEngineError> {
-        let Some(request_id) = self.current_request_id.as_deref() else {
-            return Err(AgentEngineError::new("foreground run has no request id"));
-        };
-        let has_runtime_changes = self
-            .journal_store
-            .changeset(request_id)
-            .map(|changeset| !changeset.items.is_empty())
-            .unwrap_or(false);
-        if !has_runtime_changes {
-            return Ok(None);
-        }
-        let revision = self
-            .runtime
-            .current_project_revision()
-            .map_err(AgentEngineError::new)?;
-        let built = self
-            .runtime
-            .latest_build_progress()
-            .is_some_and(|build| build.success && build.input_revision == revision);
-        Ok((!built).then(|| crate::tr!("engine.autonomous.build_required").to_string()))
     }
 
     fn autonomous_continuation_turn(
@@ -946,7 +926,11 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
                             self.pause_autonomous_for_team_apply().await?;
                             return Ok(AgentTurnResult::Answer { text });
                         }
-                        if let Some(blocker) = self.autonomous_completion_blocker()? {
+                        if let Some(reason) = self.build_gap(&request_id) {
+                            let blocker = format!(
+                                "{} {reason}",
+                                crate::tr!("engine.autonomous.build_required")
+                            );
                             let reason = if self.compact_at_boundary().await? {
                                 crate::provider_runtime::IterationBoundaryReason::ContextPressure
                             } else {
@@ -980,6 +964,35 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
                             crate::autonomous::AutonomousRunStatus::Completed
                         };
                         self.finish_autonomous_run(status, None).await?;
+                    } else if self.session_kind == crate::session::SessionKind::Eps
+                        && self.worker_origin.is_none()
+                        && turn.workspace_access == WorkspaceAccess::Write
+                        && !turn.forbid_tools
+                        && turn.output_schema.is_none()
+                    {
+                        if let Some(markdown) = self.runtime.take_pending_plan(&request_id) {
+                            return Ok(AgentTurnResult::Plan { markdown });
+                        }
+                        if let Some(reason) = self.build_gap(&request_id) {
+                            if !self.build_check.retried
+                                && !self.runtime.ask_expired_for_request(&request_id)
+                                && !team::has_active_task(&self.session_store, &self.session_id)
+                            {
+                                self.build_check.retried = true;
+                                self.try_update_active_session().await?;
+                                self.runtime
+                                    .begin_iteration(&request_id)
+                                    .map_err(AgentEngineError::new)?;
+                                turn = Self::build_retry_turn(&turn, &reason);
+                                self.absorb_steers(&mut turn);
+                                continue;
+                            }
+                            let warning = crate::tr!("engine.build.unverified", reason = reason);
+                            self.build_check.warning = Some(warning.to_string());
+                            return Ok(AgentTurnResult::Answer {
+                                text: format!("{warning}\n\n{text}"),
+                            });
+                        }
                     }
                     return Ok(AgentTurnResult::Answer { text });
                 }
@@ -1226,6 +1239,7 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
             self.current_user_text = run.goal.clone();
         }
         self.execution_mode = crate::autonomous::ExecutionMode::Autonomous;
+        self.build_check = build_completion::BuildCheck::new(run.initial_project_revision.clone());
         self.autonomous_policy = run.policy.clone();
         self.autonomous_pause_requested
             .store(false, Ordering::SeqCst);
@@ -1413,6 +1427,15 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
             }
         }
         self.commit_external_edits_before_turn().await;
+        self.build_check = build_completion::BuildCheck::new(
+            if self.session_kind == crate::session::SessionKind::Eps
+                && self.runtime.worker_profile().can_write()
+            {
+                self.runtime.current_project_revision().ok()
+            } else {
+                None
+            },
+        );
         self.execution_mode = execution_mode;
         self.autonomous_policy = autonomous_policy.clone();
         self.autonomous_pause_requested
@@ -1479,9 +1502,10 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
         }
         if execution_mode == crate::autonomous::ExecutionMode::Autonomous {
             let revision = self
-                .runtime
-                .current_project_revision()
-                .map_err(AgentEngineError::new)?;
+                .build_check
+                .initial
+                .clone()
+                .ok_or_else(|| AgentEngineError::new(crate::tr!("engine.build.unreadable")))?;
             let run = crate::autonomous::AutonomousRunState::new(
                 user_text.clone(),
                 req.client_turn_id.clone(),
@@ -2197,6 +2221,9 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
             cancelled: self.last_turn_cancelled,
             commits,
             changed_files,
+            build_inputs_changed: self.build_check.initial.as_ref().is_some_and(|initial| {
+                self.runtime.current_project_revision().as_ref() != Ok(initial)
+            }),
             build_ok: self
                 .runtime
                 .last_build_evidence()
@@ -2243,19 +2270,21 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
     /// After a successful turn, persist the exact provider conversation and
     /// still-pending changeset ownership. The panel log is saved separately.
     async fn update_active_session(&mut self) {
+        if let Err(error) = self.try_update_active_session().await {
+            eprintln!("eud-agent: active session update failed: {}", error.message);
+        }
+    }
+
+    async fn try_update_active_session(&mut self) -> Result<(), AgentEngineError> {
         let conversation = self.executor.conversation_state();
         let pending_request_ids = self.live_pending_request_ids();
-        if let Err(error) = self.session_store.update_runtime_state(
-            &self.session_id,
-            conversation,
-            pending_request_ids,
-        ) {
-            eprintln!("eud-agent: active session update failed: {error}");
-            return;
-        }
-        if let Err(error) = self.executor.acknowledge_persisted().await {
-            eprintln!("eud-agent: persisted provider receipt acknowledgement failed: {error}");
-        }
+        self.session_store
+            .update_runtime_state(&self.session_id, conversation, pending_request_ids)
+            .map_err(|error| AgentEngineError::new(error.to_string()))?;
+        self.executor
+            .acknowledge_persisted()
+            .await
+            .map_err(|error| AgentEngineError::new(error.to_string()))
     }
 
     /// The single live (un-archived) changeset req-id, if the current request still
@@ -2884,10 +2913,10 @@ Continue the requested change now, run the mandatory build, and stop only after 
             crate::work_checkpoint::WorkCheckpoint::capture(
                 &workspace.id,
                 &record,
-                revision,
+                revision.clone(),
                 request_goal,
                 self.current_plan_markdown.as_deref(),
-                self.runtime.last_build_evidence(),
+                self.runtime.build_evidence_for(&revision),
             )
             .save(&workspace.root)
         })();
@@ -3193,8 +3222,10 @@ Continue the requested change now, run the mandatory build, and stop only after 
             AgentTurnResult::Answer { text } => {
                 self.last_answer = text.clone();
                 self.phase = Phase::Answer;
-                self.sink
-                    .emit(EngineEvent::Answer(ipc::AnswerEvent { text }))?;
+                self.sink.emit(EngineEvent::Answer(ipc::AnswerEvent {
+                    text,
+                    build_warning: self.build_check.warning.take(),
+                }))?;
                 self.phase = Phase::Idle;
             }
             AgentTurnResult::Plan { markdown } => {
@@ -3684,6 +3715,7 @@ mod map_run_tests {
                     Some("map-a"),
                     ipc::AnswerEvent {
                         text: "done".to_string(),
+                        build_warning: None,
                     },
                 ),
             )
@@ -5019,7 +5051,7 @@ impl SessionEngineManager {
                     );
                 }
                 if progress_runtime
-                    .last_build_evidence()
+                    .build_evidence_for(&project_revision)
                     .is_some_and(|build| build.ok && build.error_count == 0)
                 {
                     completed_evidence.push(
@@ -7757,6 +7789,7 @@ mod tests {
             candidate_revision: None,
             payload: ipc::AnswerEvent {
                 text: "done".to_string(),
+                build_warning: None,
             },
         })
         .expect("session event should serialize");
@@ -9580,7 +9613,7 @@ mod tests {
             matches!(
                 events.as_slice(),
                 [
-                    EngineEvent::Answer(crate::ipc::AnswerEvent { text }),
+                    EngineEvent::Answer(crate::ipc::AnswerEvent { text, build_warning: None }),
                     EngineEvent::Plan(crate::ipc::PlanEvent { markdown, revision: 1 }),
                 ] if text == "No edits are needed."
                     && markdown == "- Search docs\n- Apply the change\n- Build"
@@ -10014,7 +10047,7 @@ mod tests {
         assert!(record.task_state.compilation_stale);
         assert!(sink_handle.events().iter().any(|event| matches!(
             event,
-            EngineEvent::Answer(ipc::AnswerEvent { text }) if text == "Foreground answer."
+            EngineEvent::Answer(ipc::AnswerEvent { text, .. }) if text == "Foreground answer."
         )));
         assert!(sink_handle.events().iter().any(|event| matches!(
             event,
@@ -11829,6 +11862,264 @@ mod tests {
         assert!(ask.description.contains(&seconds));
     }
 
+    fn record_fixture_build(runtime: &SessionToolRuntime, success: bool) {
+        let request_id = runtime.current_request_id().unwrap();
+        runtime
+            .restore_autonomous_progress(
+                &request_id,
+                &crate::autonomous::AutonomousRunProgress {
+                    latest_build: Some(crate::autonomous::AutonomousBuildStatus {
+                        input_revision: runtime.current_project_revision().unwrap(),
+                        diagnostics_fingerprint: "fixture".into(),
+                        error_count: usize::from(!success),
+                        success,
+                        consecutive_no_progress: 0,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn build_gate_recovers_a_failed_build_on_the_same_request() {
+        let (mut engine, driver, _cancel) = generation_engine(
+            test_session,
+            vec![
+                AgentTurnResult::Answer {
+                    text: "first".into(),
+                },
+                AgentTurnResult::Answer {
+                    text: "verified".into(),
+                },
+            ],
+        );
+        let runtime = engine.runtime.clone();
+        let next = driver.clone();
+        driver.before_next_foreground(move || {
+            let root = runtime.project_root().unwrap();
+            fs::write(root.join("src/main.eps"), b"// edit").unwrap();
+            record_fixture_build(&runtime, false);
+            let id = runtime.current_request_id();
+            next.before_next_foreground(move || {
+                assert_eq!(runtime.current_request_id(), id);
+                record_fixture_build(&runtime, true);
+            });
+        });
+        engine.chat(plain_request("edit")).await.unwrap();
+        assert_eq!(driver.prompts().len(), 2);
+        assert!(
+            driver.prompts()[1].contains(crate::tr!("engine.build.failed").to_string().as_str())
+        );
+        assert_eq!(engine.last_answer, "verified");
+        assert!(engine.runtime.write_ticket().is_none());
+    }
+
+    #[tokio::test]
+    async fn build_gate_rejects_stale_success_then_stops_on_failure() {
+        let (mut engine, driver, _cancel) = generation_engine(
+            test_session,
+            vec![
+                AgentTurnResult::Answer {
+                    text: "first".into(),
+                },
+                AgentTurnResult::Answer {
+                    text: "still failed".into(),
+                },
+            ],
+        );
+        let runtime = engine.runtime.clone();
+        let next = driver.clone();
+        driver.before_next_foreground(move || {
+            record_fixture_build(&runtime, true);
+            fs::write(
+                runtime.project_root().unwrap().join("maps/source.scx"),
+                b"changed",
+            )
+            .unwrap();
+            assert!(runtime.last_build_evidence().is_none());
+            next.before_next_foreground(move || record_fixture_build(&runtime, false));
+        });
+        engine.chat(plain_request("edit")).await.unwrap();
+        assert_eq!(driver.prompts().len(), 2);
+        assert!(driver.prompts()[1].contains(crate::tr!("engine.build.stale").to_string().as_str()));
+        assert!(engine.sink.events().iter().any(|e| matches!(e, EngineEvent::Answer(a)
+            if a.build_warning.as_deref().is_some_and(|w| w.contains(crate::tr!("engine.build.failed").to_string().as_str())))));
+    }
+
+    #[tokio::test]
+    async fn build_gate_worker_leaves_integrated_build_to_parent_even_without_git() {
+        let (mut child, driver, _cancel) = generation_engine(
+            test_session,
+            vec![AgentTurnResult::Answer {
+                text: "worker".into(),
+            }],
+        );
+        child.worker_origin = Some(("parent".into(), "worker".into()));
+        let root = child.runtime.project_root().unwrap();
+        driver.before_next_foreground(move || {
+            fs::write(root.join("src/main.eps"), b"// edit").unwrap()
+        });
+        child.chat(plain_request("worker edit")).await.unwrap();
+        assert_eq!(driver.prompts().len(), 1);
+        let mut worker = worker_record("writer", crate::worker::WorkerStatus::Running);
+        crate::worker::settle(&mut worker, Ok(child.worker_turn_outcome()));
+        assert!(worker.build_inputs_changed);
+        let (mut parent, driver, _cancel) = generation_engine(
+            test_session,
+            vec![
+                AgentTurnResult::Answer {
+                    text: "reports".into(),
+                },
+                AgentTurnResult::Answer {
+                    text: "integrated".into(),
+                },
+                AgentTurnResult::Answer {
+                    text: "next".into(),
+                },
+            ],
+        );
+        let mut record = parent.session_store.load(&parent.session_id).unwrap();
+        record.workers = vec![
+            worker,
+            worker_record("reader", crate::worker::WorkerStatus::Settled),
+        ];
+        parent.session_store.save(&record).unwrap();
+        let runtime = parent.runtime.clone();
+        let next = driver.clone();
+        driver.before_next_foreground(move || {
+            next.before_next_foreground(move || record_fixture_build(&runtime, true))
+        });
+        parent
+            .chat(plain_request(crate::worker::WORKER_CONTINUE_TEXT))
+            .await
+            .unwrap();
+        assert_eq!(parent.last_answer, "integrated");
+        parent.chat(plain_request("question")).await.unwrap();
+        assert_eq!(driver.prompts().len(), 3);
+        assert_eq!(parent.last_answer, "next");
+    }
+
+    #[tokio::test]
+    async fn build_gate_autonomous_checks_unjournaled_changes_across_iterations() {
+        let (mut engine, driver, _cancel) = generation_engine(
+            test_session,
+            vec![
+                AgentTurnResult::Answer {
+                    text: "first".into(),
+                },
+                AgentTurnResult::Answer {
+                    text: "verified".into(),
+                },
+            ],
+        );
+        let runtime = engine.runtime.clone();
+        let next = driver.clone();
+        let initial = runtime.current_project_revision().unwrap();
+        driver.before_next_foreground(move || {
+            fs::write(
+                runtime.project_root().unwrap().join("src/main.eps"),
+                b"// edited",
+            )
+            .unwrap();
+            next.before_next_foreground(move || record_fixture_build(&runtime, true));
+        });
+        let mut request = plain_request("edit");
+        request.execution_mode = crate::autonomous::ExecutionMode::Autonomous;
+        engine.chat(request).await.unwrap();
+        let run = engine.autonomous_run().unwrap();
+        assert_eq!(run.initial_project_revision, Some(initial));
+        assert_eq!(run.iteration, 2);
+        assert_eq!(
+            run.status,
+            crate::autonomous::AutonomousRunStatus::Completed
+        );
+        assert_eq!(engine.last_answer, "verified");
+    }
+
+    #[tokio::test]
+    async fn build_gate_retries_unjournaled_map_edit_once_and_keeps_unverified_changes() {
+        let (mut engine, driver, _cancel) = generation_engine(
+            test_session,
+            vec![
+                AgentTurnResult::Answer {
+                    text: "first".into(),
+                },
+                AgentTurnResult::Answer {
+                    text: "second".into(),
+                },
+            ],
+        );
+        let map = engine
+            .runtime
+            .project_root()
+            .unwrap()
+            .join("maps/source.scx");
+        let path = map.clone();
+        driver.before_next_foreground(move || fs::write(path, b"changed").unwrap());
+        engine.chat(plain_request("edit the map")).await.unwrap();
+        let prompts = driver.prompts();
+        assert_eq!(prompts.len(), 2);
+        assert!(prompts[1].contains("build_run"));
+        assert_eq!(fs::read(map).unwrap(), b"changed");
+        assert!(engine.runtime.write_ticket().is_none());
+        assert!(engine.last_answer.contains("second"));
+        assert!(engine.last_answer.contains("미검증") || engine.last_answer.contains("Unverified"));
+        assert_eq!(
+            engine
+                .sink
+                .events()
+                .iter()
+                .filter(|event| matches!(event, EngineEvent::Answer(_)))
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn build_gate_retries_after_plan_approval_only() {
+        let (mut engine, driver, _cancel) = engine_with_plan_under_review(vec![
+            AgentTurnResult::Answer {
+                text: "first".into(),
+            },
+            AgentTurnResult::Answer {
+                text: "second".into(),
+            },
+        ])
+        .await;
+        assert_eq!(driver.prompts().len(), 1);
+        engine.plan_approve().await.unwrap();
+        let root = engine.runtime.project_root().unwrap();
+        driver.before_next_foreground(move || {
+            fs::write(root.join("src/main.eps"), b"// edit").unwrap()
+        });
+        engine.continue_pending_write().await.unwrap();
+        assert_eq!(driver.prompts().len(), 3);
+        assert!(engine.last_answer.contains("second"));
+        assert!(engine.runtime.write_ticket().is_none());
+    }
+
+    #[tokio::test]
+    async fn build_gate_skips_documents_and_questions() {
+        let (mut engine, driver, _cancel) = generation_engine(
+            test_session,
+            vec![
+                AgentTurnResult::Answer {
+                    text: "notes".into(),
+                },
+                AgentTurnResult::Answer {
+                    text: "answer".into(),
+                },
+            ],
+        );
+        let root = engine.runtime.project_root().unwrap();
+        driver.before_next_foreground(move || fs::write(root.join("README.md"), b"notes").unwrap());
+        engine.chat(plain_request("write notes")).await.unwrap();
+        engine.chat(plain_request("explain")).await.unwrap();
+        assert_eq!(driver.prompts().len(), 2);
+        assert_eq!(engine.last_answer, "answer");
+    }
+
     #[tokio::test]
     async fn interactive_mode_continues_at_a_typed_boundary_without_creating_autonomous_state() {
         let (base, memory) = memory_store("interactive-boundary");
@@ -11972,11 +12263,7 @@ mod tests {
             "src/main.eps",
         );
 
-        assert!(engine
-            .autonomous_completion_blocker()
-            .unwrap()
-            .unwrap()
-            .contains("build_run"));
+        assert!(engine.build_gap(request_id).is_some());
 
         let revision = engine.runtime.current_project_revision().unwrap();
         engine
@@ -11995,14 +12282,10 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(engine.autonomous_completion_blocker().unwrap(), None);
+        assert_eq!(engine.build_gap(request_id), None);
         let root = engine.runtime.project_root().unwrap();
         fs::write(root.join("maps/source.scx"), b"edited map").unwrap();
-        assert!(engine
-            .autonomous_completion_blocker()
-            .unwrap()
-            .unwrap()
-            .contains("build_run"));
+        assert!(engine.build_gap(request_id).is_some());
         fs::remove_dir_all(base).ok();
     }
 
@@ -12858,6 +13141,9 @@ mod tests {
                     text: "done".to_string(),
                 },
                 AgentTurnResult::Answer {
+                    text: "build unavailable".to_string(),
+                },
+                AgentTurnResult::Answer {
                     text: "next".to_string(),
                 },
             ],
@@ -12934,6 +13220,9 @@ mod tests {
                     text: "done".to_string(),
                 },
                 AgentTurnResult::Answer {
+                    text: "build unavailable".to_string(),
+                },
+                AgentTurnResult::Answer {
                     text: "next".to_string(),
                 },
             ],
@@ -12990,6 +13279,9 @@ mod tests {
             vec![
                 AgentTurnResult::Answer {
                     text: "done".to_string(),
+                },
+                AgentTurnResult::Answer {
+                    text: "build unavailable".to_string(),
                 },
                 AgentTurnResult::Answer {
                     text: "next".to_string(),

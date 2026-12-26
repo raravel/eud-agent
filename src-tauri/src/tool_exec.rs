@@ -1195,7 +1195,6 @@ pub struct SessionToolRuntime {
     progress_emitter: Arc<Mutex<Option<ProgressEmitter>>>,
     autonomous_emitter: Arc<Mutex<Option<AutonomousEmitter>>>,
     provider_identity: Arc<Mutex<Option<(crate::provider::ProviderId, String)>>>,
-    last_build: Arc<Mutex<Option<BuildEvidence>>>,
     /// The complete JSON of the request's latest `build_run`, retained as
     /// verifier evidence (file/line diagnostics, not only counts).
     last_build_result: Arc<Mutex<Option<Value>>>,
@@ -1260,7 +1259,6 @@ impl SessionToolRuntime {
             progress_emitter: Arc::new(Mutex::new(None)),
             autonomous_emitter: Arc::new(Mutex::new(None)),
             provider_identity: Arc::new(Mutex::new(None)),
-            last_build: Arc::new(Mutex::new(None)),
             last_build_result: Arc::new(Mutex::new(None)),
             sound_build_required: Arc::new(Mutex::new(false)),
             autonomous_pause_requested: Arc::new(AtomicBool::new(false)),
@@ -3573,7 +3571,6 @@ impl SessionToolRuntime {
         self.ask.lock().expired = None;
         *self.pending_plan.lock() = None;
         *self.pending_release.lock() = None;
-        *self.last_build.lock() = None;
         *self.last_build_result.lock() = None;
         *self.sound_build_required.lock() = false;
         self.discard_pending_workflow_progress();
@@ -3917,7 +3914,17 @@ impl SessionToolRuntime {
     }
 
     pub fn last_build_evidence(&self) -> Option<BuildEvidence> {
-        self.last_build.lock().clone()
+        self.latest_build_progress()?;
+        self.build_evidence_for(&self.current_project_revision().ok()?)
+    }
+
+    pub(crate) fn build_evidence_for(&self, revision: &str) -> Option<BuildEvidence> {
+        self.latest_build_progress()
+            .filter(|build| build.input_revision == revision)
+            .map(|build| BuildEvidence {
+                ok: build.success,
+                error_count: build.error_count,
+            })
     }
 
     /// The latest complete `build_run` result JSON of this request.
@@ -5659,10 +5666,6 @@ impl SessionToolRuntime {
                     bridge.as_ref().map(ProcessCancellationBridge::token),
                 )?;
                 *self.sound_build_required.lock() = false;
-                *self.last_build.lock() = Some(BuildEvidence {
-                    ok: result.ok,
-                    error_count: result.errors.len(),
-                });
                 let progress = {
                     let mut state = self.request_state.lock();
                     let state = state

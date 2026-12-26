@@ -105,6 +105,9 @@ pub struct WorkerRecord {
     pub commits: Vec<String>,
     #[serde(default)]
     pub changed_files: Vec<String>,
+    /// A worker can edit build inputs without a git commit or a journal entry.
+    #[serde(default)]
+    pub build_inputs_changed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build_ok: Option<bool>,
     /// The worker commits `worker_revert` already reverted, newest first. A
@@ -138,6 +141,7 @@ impl WorkerRecord {
             summary: None,
             commits: Vec::new(),
             changed_files: Vec::new(),
+            build_inputs_changed: false,
             build_ok: None,
             reverted: Vec::new(),
             reported: false,
@@ -220,6 +224,7 @@ pub struct WorkerTurnOutcome {
     pub cancelled: bool,
     pub commits: Vec<String>,
     pub changed_files: Vec<String>,
+    pub build_inputs_changed: bool,
     pub build_ok: Option<bool>,
     /// Why the turn failed after it began; what it committed is still kept.
     pub error: Option<String>,
@@ -237,6 +242,7 @@ pub fn settle(worker: &mut WorkerRecord, outcome: Result<WorkerTurnOutcome, Stri
             }
             worker.commits = outcome.commits;
             worker.changed_files = outcome.changed_files;
+            worker.build_inputs_changed = outcome.build_inputs_changed;
             worker.build_ok = outcome.build_ok;
             if worker.status != WorkerStatus::Cancelled {
                 worker.status = match outcome.error {
@@ -516,6 +522,7 @@ mod tests {
                 cancelled: false,
                 commits: vec!["abc".into()],
                 changed_files: vec!["src/a.eps".into()],
+                build_inputs_changed: true,
                 build_ok: Some(true),
                 error: None,
             }),
@@ -525,6 +532,7 @@ mod tests {
         assert_eq!(summary.chars().count(), WORKER_SUMMARY_LIMIT);
         assert!(summary.ends_with('…'));
         assert_eq!(record.commits, vec!["abc".to_string()]);
+        assert!(record.build_inputs_changed);
         assert!(!record.reported, "a new settlement is reported again");
         let value = record.to_tool_value();
         assert_eq!(value["status"], "settled");

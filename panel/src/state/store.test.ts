@@ -1026,6 +1026,17 @@ describe("turn activity blocks (chronological interleave)", () => {
     expect(block.tools[0].detail).toBe("ERROR");
   });
 
+  it("keeps a build warning after streamed text without repeating the answer", () => {
+    const store = readyWithProject();
+    store.chatSent();
+    store.agentEvent("delta", "수정했습니다.");
+    store.answerReceived("미검증\n\n수정했습니다.", "미검증");
+    expect(store.getState().log.slice(-2).map(({ kind, text }) => [kind, text])).toEqual([
+      ["agent", "수정했습니다."],
+      ["warn", "미검증"],
+    ]);
+  });
+
   it("archives the blocks in chronological order at turn end", () => {
     const store = readyWithProject();
     store.chatSent();

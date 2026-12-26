@@ -282,6 +282,7 @@ export interface ContextUsageMessage extends SessionScopedMessage {
 export interface AnswerMessage extends SessionScopedMessage {
   type: "answer";
   text: string;
+  buildWarning?: string;
 }
 
 /** `plan {markdown, revision}` - propose_plan ended the turn; revision replaces. */
@@ -1372,6 +1373,7 @@ export function isAnswerMessage(value: unknown): value is AnswerMessage {
     isObject(value) &&
     value.type === "answer" &&
     hasSessionId(value) &&
+    (value.buildWarning === undefined || typeof value.buildWarning === "string") &&
     typeof value.text === "string"
   );
 }

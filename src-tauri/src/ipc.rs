@@ -502,6 +502,12 @@ pub struct ContextUsageEvent {
 pub struct AnswerEvent {
     /// Answer-only turn text.
     pub text: String,
+    #[serde(
+        default,
+        rename = "buildWarning",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub build_warning: Option<String>,
 }
 
 /// `plan` event payload.
@@ -1879,6 +1885,7 @@ mod tests {
 
         let answer = ipc::AnswerEvent {
             text: "No edits are needed.".to_string(),
+            build_warning: None,
         };
         assert_json(
             &answer,
