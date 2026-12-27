@@ -13,6 +13,7 @@ pub mod antigravity_auth;
 pub mod antigravity_client;
 pub mod attachment;
 pub mod audio;
+mod authoring_reference;
 pub mod autonomous;
 pub mod blank_project;
 pub mod bootstrap;
@@ -565,6 +566,7 @@ pub fn run() {
             engine::engine_session_delete,
             mentions::mention_search,
             rag_panel::rag_search,
+            rag_panel::rag_effects,
             rag_panel::rag_article,
             dat_wiki::dat_wiki_schema,
             dat_wiki::dat_wiki_object,

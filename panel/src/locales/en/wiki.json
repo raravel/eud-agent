@@ -5,6 +5,20 @@
   },
   "reload": "Reload",
   "noMatch": "No matching items.",
+  "effects": {
+    "loading": "Loading effect references…",
+    "loadFailed": "Couldn't load effect references. You can still browse DAT items.",
+    "empty": "The RAG index has no effect references. Update the RAG assets in Settings.",
+    "retry": "Reload effects",
+    "only": "Effects only",
+    "width": "Width (px)",
+    "height": "Height (px)",
+    "duration": "Duration (s)",
+    "Min": "Min",
+    "Max": "Max",
+    "metadata": "{{width}} × {{height}} px · {{duration}} s · {{frames}} frames · iscript {{iscript}}",
+    "source": "Source: SCRMaps effect reference. Size and duration are reference values, not project overrides."
+  },
   "nav": {
     "intro": "Reads the full original StarCraft DAT data. Values the project changed are shown alongside the original.",
     "searchPlaceholder": "Search units, weapons, orders",

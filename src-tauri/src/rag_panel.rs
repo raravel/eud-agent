@@ -234,6 +234,14 @@ pub async fn rag_search(
         .map_err(|error| format!("reference search task failed: {error}"))
 }
 
+/// Read the same installed metadata used for exact effect searches.
+#[tauri::command]
+pub(crate) fn rag_effects(
+    state: tauri::State<'_, RagManaged>,
+) -> Vec<crate::authoring_reference::Effect> {
+    state.0.effects()
+}
+
 /// Open the whole article a search hit belongs to.
 #[tauri::command]
 pub async fn rag_article(
@@ -284,6 +292,17 @@ mod tests {
         let plain = parse_source("plain source (part 1/2)");
         assert_eq!(plain.url, None);
         assert_eq!(plain.title, "plain source (part 1/2)");
+    }
+
+    #[test]
+    fn empty_index_returns_no_hits_or_effect_metadata() {
+        let rag = Rag::new(Vec::new(), None);
+        assert!(rag.effects().is_empty());
+        for query in ["Image ID 333", "스킬 타임라인 EUDQueue"] {
+            let payload = rag_search_payload(&rag, query);
+            assert_eq!(payload.index_size, 0);
+            assert!(payload.hits.is_empty());
+        }
     }
 
     #[test]

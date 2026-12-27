@@ -5,6 +5,20 @@
   },
   "reload": "다시 읽기",
   "noMatch": "일치하는 항목이 없습니다.",
+  "effects": {
+    "loading": "이펙트 참고 정보를 읽는 중입니다.",
+    "loadFailed": "이펙트 참고 정보를 읽지 못했습니다. DAT 항목은 계속 탐색할 수 있습니다.",
+    "empty": "RAG 인덱스에 이펙트 참고 정보가 없습니다. 설정에서 RAG 자산을 업데이트해 주세요.",
+    "retry": "이펙트 다시 불러오기",
+    "only": "이펙트만",
+    "width": "가로 (px)",
+    "height": "세로 (px)",
+    "duration": "지속시간 (초)",
+    "Min": "최소",
+    "Max": "최대",
+    "metadata": "{{width}} × {{height}} px · {{duration}}초 · {{frames}}프레임 · iscript {{iscript}}",
+    "source": "출처: SCRMaps 이펙트 참고표. 크기와 지속시간은 참고값이며 프로젝트 변경값이 아닙니다."
+  },
   "nav": {
     "intro": "스타크래프트 원본 DAT 전체를 읽습니다. 프로젝트가 바꾼 값은 원본과 함께 표시됩니다.",
     "searchPlaceholder": "유닛 · 무기 · 오더 검색",

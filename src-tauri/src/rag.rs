@@ -467,6 +467,7 @@ impl<'a> Cursor<'a> {
 pub struct Rag {
     /// The full in-memory index, brute-force scanned by [`Self::rank`].
     index: Vec<IndexEntry>,
+    pub(crate) references: Vec<crate::authoring_reference::Reference>,
     /// The lazily-initialized embedder. `None` until a successful [`Self::warmup`].
     embedder: std::sync::Mutex<Option<Embedder>>,
     /// fastembed HF cache dir passed to [`Embedder::new`] at warmup (`None` = default).
@@ -477,8 +478,16 @@ impl Rag {
     /// Build from an already-loaded index. Does NOT init the model (`is_ready()` is
     /// false until [`Self::warmup`] succeeds).
     pub fn new(index: Vec<IndexEntry>, cache_dir: Option<std::path::PathBuf>) -> Self {
+        let references = index
+            .iter()
+            .enumerate()
+            .filter_map(|(position, entry)| {
+                crate::authoring_reference::Reference::from_chunk(position, entry)
+            })
+            .collect();
         Self {
             index,
+            references,
             embedder: std::sync::Mutex::new(None),
             cache_dir,
         }
@@ -511,6 +520,13 @@ impl Rag {
     /// Look up one exact indexed chunk by its stable id.
     pub(crate) fn document(&self, id: u64) -> Option<&IndexEntry> {
         self.index.iter().find(|entry| entry.id == id)
+    }
+
+    pub(crate) fn effects(&self) -> Vec<crate::authoring_reference::Effect> {
+        self.references
+            .iter()
+            .filter_map(|r| r.effect().cloned())
+            .collect()
     }
 
     /// True once the embedding model is loaded (after a successful [`Self::warmup`]).
@@ -615,18 +631,19 @@ impl Rag {
     /// entry matches when any term is a substring of its (lowercased) text. Ranked
     /// by distinct terms matched (desc), then total occurrences (desc), then `id`
     /// (asc, deterministic). `Hit::score` carries the occurrence count — a lexical
-    /// relevance signal, NOT a cosine (hybrid places these ahead of cosine hits, so
-    /// the two score scales never need to be comparable). `k` is clamped to
-    /// [`MAX_TOP_K`]; no terms / empty index -> empty Vec.
+    /// relevance signal, NOT a cosine. Explicit effect filters restrict the
+    /// whole result set, including semantic and reranker candidates.
     pub fn lexical_rank(&self, query: &str, k: usize) -> Vec<Hit> {
-        self.lexical_top(query, k.min(MAX_TOP_K))
+        self.lexical_top(query, k.min(MAX_TOP_K)).0
     }
 
     /// [`Self::lexical_rank`] without the [`MAX_TOP_K`] clamp, for internal candidate pools.
-    fn lexical_top(&self, query: &str, n: usize) -> Vec<Hit> {
+    fn lexical_top(&self, query: &str, n: usize) -> (Vec<Hit>, bool) {
+        let (references, constrained) =
+            crate::authoring_reference::search(&self.index, &self.references, query, n);
         let terms = tokenize_lexical(query);
-        if terms.is_empty() {
-            return Vec::new();
+        if constrained || terms.is_empty() || self.index.is_empty() {
+            return (references, constrained);
         }
         let mut scored: Vec<(&IndexEntry, usize, usize)> = Vec::new();
         for entry in &self.index {
@@ -646,7 +663,7 @@ impl Rag {
         }
         // More distinct terms first, then more occurrences, then lower id (stable).
         scored.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)).then(a.0.id.cmp(&b.0.id)));
-        scored
+        let indexed: Vec<_> = scored
             .into_iter()
             .take(n)
             .map(|(entry, _distinct, occurrences)| Hit {
@@ -657,7 +674,11 @@ impl Rag {
                 source: entry.source.clone(),
                 score: occurrences as f32,
             })
-            .collect()
+            .collect();
+        // Keep room for primary references and ordinary lexical matches.
+        let front = references.len().min(2);
+        let ranked = hybrid_from(&references[..front], &indexed, n);
+        (hybrid_from(&ranked, &references[front..], n), false)
     }
 
     /// Hybrid retrieval: [`Self::lexical_rank`] first, then dense [`Self::search`]
@@ -670,8 +691,12 @@ impl Rag {
     /// pass then degrades to empty via `unwrap_or_default` rather than erroring).
     pub fn search_hybrid(&self, query: &str, k: usize) -> Vec<Hit> {
         let k = k.min(MAX_TOP_K);
+        let (lexical, constrained) = self.lexical_top(query, k);
+        if constrained {
+            return lexical;
+        }
         hybrid_from(
-            &self.lexical_rank(query, k),
+            &lexical,
             // A warming/failed embedder yields no semantic hits.
             &self.search(query, k).unwrap_or_default(),
             k,
@@ -690,7 +715,11 @@ impl Rag {
     ) -> (Vec<Hit>, Vec<Hit>) {
         let k = k.min(MAX_TOP_K);
         let depth = pool.max(k);
-        let lexical = self.lexical_top(query, depth);
+        let (lexical, constrained) = self.lexical_top(query, depth);
+        if constrained {
+            let hits = lexical.iter().take(k).cloned().collect();
+            return (hits, lexical);
+        }
         let semantic = self
             .embed_query(query)
             .map(|query_vec| self.rank_top(&query_vec, depth))

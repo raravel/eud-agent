@@ -37,10 +37,9 @@ pub mod process_tree;
 pub const RAG_INDEX_FILENAME: &str = "rag-index.bin";
 
 /// The RAG release generation the runtime requires. The persisted binary layout remains
-/// v2 (`rag.rs::INDEX_VERSION`); release v5 carries the 2026-11-23 corpus refresh.
-/// Bumping this generation forces healthy v4 installations to fetch the v5 manifest and
-/// atomically replace their otherwise-valid old index.
-pub const REQUIRED_RAG_INDEX_VERSION: &str = "5";
+/// v2 (`rag.rs::INDEX_VERSION`). Release v6 adds the SCRMaps corpus. A healthy
+/// v5 installation needs to fetch the new manifest and replace the old index.
+pub const REQUIRED_RAG_INDEX_VERSION: &str = "6";
 
 /// HF model id installed on first run when `config.json` carries none (feature 10).
 pub const DEFAULT_MODEL_NAME: &str = "BAAI/bge-m3";
@@ -2225,9 +2224,9 @@ mod manifest {
     fn release_manifest_parses_into_asset_spec() {
         let json = br#"{
             "rag_index": {
-                "url": "https://github.com/raravel/eud-agent/releases/download/rag-index-v5/rag-index.bin",
+                "url": "https://github.com/raravel/eud-agent/releases/download/rag-index-v6/rag-index.bin",
                 "sha256": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
-                "version": "5"
+                "version": "6"
             }
         }"#;
 
@@ -2236,7 +2235,7 @@ mod manifest {
         // The manifest's `url` maps onto AssetSpec.name (the release asset URL).
         assert_eq!(
             spec.name,
-            "https://github.com/raravel/eud-agent/releases/download/rag-index-v5/rag-index.bin"
+            "https://github.com/raravel/eud-agent/releases/download/rag-index-v6/rag-index.bin"
         );
         assert_eq!(spec.sha256, HELLO_SHA);
         assert_eq!(spec.version, REQUIRED_RAG_INDEX_VERSION);
@@ -2244,48 +2243,19 @@ mod manifest {
 
     // ---- RAG release generation rollover ----
     //
-    // Release v5 keeps the v2 binary layout and replaces its corpus. These tests pin the
-    // distribution contract: only a v5 manifest is adopted, a stale v4-pinned healthy
-    // asset must re-download, and a present v5 asset remains ready.
+    // Release v6 keeps the v2 binary layout and replaces its corpus. These tests pin the
+    // distribution contract: only a v6 manifest is adopted, a stale v5-pinned healthy
+    // asset must re-download, and a present v6 asset remains ready.
 
     /// A config whose rag_index asset is Present on disk (sha256 matches) but pinned
-    /// to v4 must still report `needs_bootstrap == true` so the refreshed v5 corpus
+    /// to v5 must still report `needs_bootstrap == true` so the refreshed v6 corpus
     /// replaces the otherwise-valid old index.
     #[test]
-    fn needs_bootstrap_true_for_stale_v4_cached_config() {
-        let base = unique_temp_dir("needs-v4-stale");
+    fn needs_bootstrap_true_for_stale_v5_cached_config() {
+        let base = unique_temp_dir("needs-v5-stale");
         let dirs = crate::config::DataDirs::from_bases(&base.join("roaming"), &base.join("local"));
         dirs.ensure_dirs().unwrap();
         // Place the asset so its sha256 matches the cached config -> AssetStatus::Present.
-        fs::write(dirs.rag_dir().join(RAG_INDEX_FILENAME), b"hello").unwrap();
-
-        let config = crate::config::Config {
-            model: AssetSpec {
-                name: DEFAULT_MODEL_NAME.to_string(),
-                ..Default::default()
-            },
-            rag_index: AssetSpec {
-                name: "https://example.com/rag.bin".to_string(),
-                sha256: HELLO_SHA.to_string(),
-                version: "4".to_string(),
-            },
-            ..Default::default()
-        };
-
-        assert!(
-            needs_bootstrap(&dirs, &config),
-            "a cached v4 config must re-download even when the asset is present + sha256 matches"
-        );
-        fs::remove_dir_all(&base).ok();
-    }
-
-    /// Everything present AND pinned to the required v5 version (model name set) ->
-    /// no bootstrap needed.
-    #[test]
-    fn needs_bootstrap_false_when_present_and_v5() {
-        let base = unique_temp_dir("needs-v5-ok");
-        let dirs = crate::config::DataDirs::from_bases(&base.join("roaming"), &base.join("local"));
-        dirs.ensure_dirs().unwrap();
         fs::write(dirs.rag_dir().join(RAG_INDEX_FILENAME), b"hello").unwrap();
 
         let config = crate::config::Config {
@@ -2302,29 +2272,44 @@ mod manifest {
         };
 
         assert!(
-            !needs_bootstrap(&dirs, &config),
-            "present asset pinned to v5 with a model name must not need bootstrap"
+            needs_bootstrap(&dirs, &config),
+            "a cached v5 config must re-download even when the asset is present + sha256 matches"
         );
         fs::remove_dir_all(&base).ok();
     }
 
-    /// Only a v5 manifest is acceptable: a v4 manifest is rejected, while v5 is
+    #[test]
+    fn needs_bootstrap_false_when_present_and_v6() {
+        let base = unique_temp_dir("needs-v6-ok");
+        let dirs = crate::config::DataDirs::from_bases(&base.join("roaming"), &base.join("local"));
+        dirs.ensure_dirs().unwrap();
+        fs::write(dirs.rag_dir().join(RAG_INDEX_FILENAME), b"hello").unwrap();
+
+        let config = crate::config::Config {
+            model: AssetSpec {
+                name: DEFAULT_MODEL_NAME.to_string(),
+                ..Default::default()
+            },
+            rag_index: AssetSpec {
+                name: "https://example.com/rag.bin".to_string(),
+                sha256: HELLO_SHA.to_string(),
+                version: "6".to_string(),
+            },
+            ..Default::default()
+        };
+
+        assert!(
+            !needs_bootstrap(&dirs, &config),
+            "present asset pinned to v6 with a model name must not need bootstrap"
+        );
+        fs::remove_dir_all(&base).ok();
+    }
+
+    /// Only a v6 manifest is acceptable: a v5 manifest is rejected, while v6 is
     /// adopted and its release generation flows into the AssetSpec.
 
     #[test]
-    fn release_manifest_requires_v5() {
-        let v4 = br#"{
-            "rag_index": {
-                "url": "https://x/y.bin",
-                "sha256": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
-                "version": "4"
-            }
-        }"#;
-        assert!(
-            parse_release_manifest(v4).is_err(),
-            "a v4 manifest must be rejected once v5 ships"
-        );
-
+    fn release_manifest_requires_v6() {
         let v5 = br#"{
             "rag_index": {
                 "url": "https://x/y.bin",
@@ -2332,8 +2317,20 @@ mod manifest {
                 "version": "5"
             }
         }"#;
-        let spec = parse_release_manifest(v5).expect("a v5 manifest must be accepted");
-        assert_eq!(spec.version, "5");
+        assert!(
+            parse_release_manifest(v5).is_err(),
+            "a v5 manifest must be rejected once v6 ships"
+        );
+
+        let v6 = br#"{
+            "rag_index": {
+                "url": "https://x/y.bin",
+                "sha256": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+                "version": "6"
+            }
+        }"#;
+        let spec = parse_release_manifest(v6).expect("a v6 manifest must be accepted");
+        assert_eq!(spec.version, "6");
     }
 
     #[test]
