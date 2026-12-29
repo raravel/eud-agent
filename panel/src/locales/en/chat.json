@@ -177,6 +177,13 @@
     "copyTitle": "Copy session ID {{id}}"
   },
   "pane": {
+    "target": "Send to",
+    "main": "Main chat",
+    "tabs": "Choose conversation",
+    "maximize": "Maximize pane",
+    "restore": "Restore split view",
+    "results": "Worker results",
+    "showResult": "View results for {{name}}",
     "workerStatus": {
       "queued": "Queued",
       "running": "Running",

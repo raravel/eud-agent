@@ -7,7 +7,7 @@
 import i18n from "@/lib/i18n";
 import { useTranslation } from "react-i18next";
 import { useSyncExternalStore, type ReactNode } from "react";
-import { Columns2, Rows2, Square, X } from "lucide-react";
+import { Columns2, Maximize2, Minimize2, Rows2, Square, X } from "lucide-react";
 
 import { ConversationLog } from "@/components/ConversationLog";
 import type { SessionActivity } from "@/components/SessionSidebar";
@@ -50,6 +50,8 @@ export interface SessionPaneProps {
   readonly workerProfile?: WorkerProfile;
   canSplit: boolean;
   canClose: boolean;
+  maximized?: boolean;
+  onToggleMaximize?(): void;
   cancellable: boolean;
   onFocus(): void;
   onSplit(direction: PaneDirection): void;
@@ -168,6 +170,8 @@ export function SessionPane({
   workerProfile,
   canSplit,
   canClose,
+  maximized,
+  onToggleMaximize,
   cancellable,
   onFocus,
   onSplit,
@@ -187,32 +191,27 @@ export function SessionPane({
       aria-label={t(focused ? "chat.pane.labelFocused" : "chat.pane.label", { name })}
       data-session-id={sessionId}
       data-focused={focused ? "true" : "false"}
-      onMouseDownCapture={() => {
-        if (!focused) onFocus();
+      onMouseDownCapture={(event) => {
+        if (!focused && !(event.target as Element).closest("[data-pane-actions]")) onFocus();
       }}
-      onFocusCapture={() => {
-        if (!focused) onFocus();
+      onFocusCapture={(event) => {
+        if (!focused && !event.target.closest("[data-pane-actions]")) onFocus();
       }}
-      className={cn(
-        "flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden",
-        focused ? "ring-1 ring-inset ring-primary/60" : "",
-      )}
+      className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden"
     >
       <div
         className={cn(
-          // A container, so the lower-priority items below drop out as the
-          // pane narrows: the activity label first, then the provider chip.
-          "@container flex min-h-10 items-center gap-2 border-b border-border px-3 text-xs",
-          focused ? "bg-primary/5" : "bg-card/20",
+          "@container group/pane flex h-9 shrink-0 items-center gap-2 px-3 text-xs",
+          focused ? "bg-muted/65 text-foreground" : "bg-background text-muted-foreground",
         )}
       >
-        <span className="min-w-12 flex-1 truncate font-medium text-foreground" title={name}>
+        <span className="min-w-0 flex-1 truncate font-medium" title={name}>
           {name}
         </span>
         {workerParentName !== undefined && (
           <Badge
             variant="outline"
-            className="max-w-44 shrink justify-start"
+            className="hidden max-w-44 shrink justify-start border-transparent text-muted-foreground @min-[24rem]:flex group-hover/pane:hidden group-focus-within/pane:hidden"
             title={`${workerProfile ? WORKER_PROFILE_LABELS[workerProfile] : t("chat.pane.worker")} · ${workerParentName}`}
           >
             <span className="shrink-0">{workerProfile ? WORKER_PROFILE_LABELS[workerProfile] : t("chat.pane.worker")} ·</span>
@@ -224,9 +223,11 @@ export function SessionPane({
             {workerStatusLabel(workerStatus)}
           </span>
         )}
-        <span className="hidden shrink-0 rounded-full border border-border bg-muted/50 px-2 py-0.5 text-[11px] text-muted-foreground @min-[26rem]:inline-block">
-          {providerLabel}
-        </span>
+        {canClose && (
+          <span className="hidden shrink-0 text-[11px] text-muted-foreground @min-[26rem]:inline-block group-hover/pane:hidden group-focus-within/pane:hidden">
+            {providerLabel}
+          </span>
+        )}
         {awaitsInput ? (
           <Badge variant="secondary" className="shrink-0 text-amber-600 dark:text-amber-400">
             {t("chat.pane.needsAnswer")}
@@ -236,21 +237,38 @@ export function SessionPane({
             <ActivityText activity={activity} />
           </span>
         )}
-        <div className="flex shrink-0 items-center">
-          <PaneAction label={t("chat.pane.splitHorizontal")} disabled={!canSplit} onClick={() => onSplit("horizontal")}>
-            <Columns2 className="size-4" aria-hidden="true" />
-          </PaneAction>
-          <PaneAction label={t("chat.pane.splitVertical")} disabled={!canSplit} onClick={() => onSplit("vertical")}>
-            <Rows2 className="size-4" aria-hidden="true" />
-          </PaneAction>
+        <div
+          data-pane-actions
+          className={cn(
+            "flex shrink-0 items-center overflow-x-auto text-muted-foreground transition-opacity",
+            maximized ? "max-w-full" : "max-w-0 opacity-0 group-hover/pane:max-w-full group-hover/pane:opacity-100 focus-within:max-w-full focus-within:opacity-100 [@media(hover:none)]:max-w-full [@media(hover:none)]:opacity-100",
+          )}
+        >
+          {canSplit && !maximized && (
+            <>
+              <PaneAction label={t("chat.pane.splitHorizontal")} onClick={() => onSplit("horizontal")}>
+                <Columns2 className="size-4" aria-hidden="true" />
+              </PaneAction>
+              <PaneAction label={t("chat.pane.splitVertical")} onClick={() => onSplit("vertical")}>
+                <Rows2 className="size-4" aria-hidden="true" />
+              </PaneAction>
+            </>
+          )}
+          {canClose && onToggleMaximize && (
+            <PaneAction label={t(maximized ? "chat.pane.restore" : "chat.pane.maximize")} onClick={onToggleMaximize}>
+              {maximized ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
+            </PaneAction>
+          )}
           {cancellable && (
             <PaneAction label={t("chat.pane.stop")} onClick={onCancel}>
               <Square className="size-3.5" aria-hidden="true" />
             </PaneAction>
           )}
-          <PaneAction label={t("chat.pane.close")} disabled={!canClose} onClick={onClose}>
-            <X className="size-4" aria-hidden="true" />
-          </PaneAction>
+          {canClose && (
+            <PaneAction label={t("chat.pane.close")} onClick={onClose}>
+              <X className="size-4" aria-hidden="true" />
+            </PaneAction>
+          )}
         </div>
       </div>
       <ConversationLog

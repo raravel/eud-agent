@@ -2801,6 +2801,51 @@ describe("App split panes", () => {
     }));
   });
 
+  it("targets a worker from the composer, restores the split, and folds the result", async () => {
+    const input = await openProject();
+    const user = userEvent.setup();
+    await waitFor(() => expect(tauri.listeners.has("worker")).toBe(true));
+    act(() => {
+      for (const id of ["1", "2", "3"]) {
+        emit("worker", {
+          sessionId: "session-a",
+          worker: {
+            ...worker({ kind: "running" }), id, childSessionId: "worker-" + id, title: "작업 " + id,
+          },
+          session: {
+            id: "worker-" + id, name: "작업 " + id, project: "Project", kind: "eps",
+            provider: "codex", model: "gpt-test", createdAt: 3, lastConversationAt: 3_000, workerParent: "session-a",
+          },
+          clientTurnId: "turn-" + id, text: "코드를 조사합니다.",
+        });
+      }
+    });
+    const target = await screen.findByRole("button", { name: "전송 대상" });
+    expect(target).toHaveTextContent("Session A");
+    await user.click(target);
+    await user.click(await screen.findByRole("menuitemradio", { name: "작업 2" }));
+    expect(target).toHaveTextContent("작업 2");
+    const selected = screen.getByRole("region", { name: "작업 2 대화 창 (선택됨)" });
+    fireEvent.click(within(selected).getByRole("button", { name: "창 확대" }));
+    expect(screen.queryByRole("region", { name: "Session A 대화 창" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "분할 보기로 복원" }));
+    expect(screen.getByRole("region", { name: "Session A 대화 창" })).toBeInTheDocument();
+    fireEvent.change(input, { target: { value: "이 파일도 확인해 줘" } });
+    fireEvent.click(screen.getByRole("button", { name: "작업 중인 AI에게 전달" }));
+    await waitFor(() => expect(tauri.invoke).toHaveBeenCalledWith("chat_steer",
+      expect.objectContaining({ sessionId: "worker-2", text: "이 파일도 확인해 줘" })));
+    act(() => emit("worker", {
+      sessionId: "session-a",
+      worker: {
+        ...worker({ kind: "settled" }), id: "2", childSessionId: "worker-2",
+        title: "작업 2", summary: "코드 확인 완료",
+      },
+    }));
+    expect(target).toHaveTextContent("Session A");
+    await user.click(screen.getByRole("button", { name: "작업 2 결과 보기" }));
+    expect(await screen.findByRole("dialog")).toHaveTextContent("코드 확인 완료");
+  });
+
   it("silently starts the parent's continuation turn after a worker settled", async () => {
     await openProject();
     await waitFor(() => expect(tauri.listeners.has("worker")).toBe(true));
@@ -2861,11 +2906,12 @@ describe("App split panes", () => {
       expect(screen.queryByRole("region", { name: "새 대화 대화 창" })).not.toBeInTheDocument(),
     );
     expect(
-      within(screen.getByRole("region", { name: "Session A 대화 창 (선택됨)" })).getByRole(
+      within(screen.getByRole("region", { name: "Session A 대화 창 (선택됨)" })).queryByRole(
         "button",
         { name: "창 닫기" },
       ),
-    ).toBeDisabled();
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "전송 대상" })).not.toBeInTheDocument();
   });
 });
 

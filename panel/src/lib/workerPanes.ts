@@ -33,14 +33,11 @@ export function showWorkerPane(tree: PaneNode, request: WorkerPaneRequest): Pane
       ? replacePaneSession(tree, reusable.sessionId, request.childSessionId)
       : tree;
   }
-  let host = findPaneBySession(tree, request.parentSessionId)
+  const lastWorker = leaves.slice().reverse().find((leaf) =>
+    request.workers.some((worker) => worker.childSessionId === leaf.sessionId),
+  );
+  const host = lastWorker ?? findPaneBySession(tree, request.parentSessionId)
     ?? leaves.find((leaf) => leaf.id === request.focusedLeafId)
     ?? leaves[0];
-  if (leaves.length >= 3) {
-    for (const leaf of leaves) {
-      if (request.workers.some((worker) => worker.childSessionId === leaf.sessionId)) host = leaf;
-    }
-  }
-  return host ? splitPane(tree, host.id,
-    leaves.length === 1 ? "horizontal" : "vertical", request.childSessionId) : tree;
+  return splitPane(tree, host.id, lastWorker ? "vertical" : "horizontal", request.childSessionId);
 }

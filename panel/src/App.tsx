@@ -46,6 +46,7 @@ import { E3sImportDialog } from "@/setup/E3sImportDialog";
 import { NewMapWizard } from "@/setup/NewMapWizard";
 import { ConversationLog } from "@/components/ConversationLog";
 import { PaneSplitView, SessionPane } from "@/components/SessionPane";
+import { PaneTargetPicker, WorkerPaneLayout, WorkerResults } from "@/components/WorkerPaneLayout";
 import { WorkspacePathProvider } from "@/components/WorkspacePathCode";
 import { BuildResultDialog } from "@/components/BuildResultDialog";
 import { PhoneConnectDialog } from "@/components/PhoneConnectDialog";
@@ -460,6 +461,7 @@ interface BootstrapState {
 
 interface SessionSlot {
   id: string;
+  finishedWorkers?: string[];
   meta: SessionRecord;
   store: PanelStore;
   persisted: boolean;
@@ -561,6 +563,7 @@ export default function App() {
   // Split panes of the chat tab. The focused pane is the one showing the
   // selected session; `null` until a project's sessions are loaded.
   const [paneTree, setPaneTree] = useState<PaneNode | null>(null);
+  const [maximizedPane, setMaximizedPane] = useState<string | null>(null);
   const paneTreeRef = useRef<PaneNode | null>(null);
   paneTreeRef.current = paneTree;
   // The root session whose layout is on screen. Each root session (a session
@@ -780,10 +783,10 @@ export default function App() {
   const [sessionModelSettings, setSessionModelSettings] =
     useState<SessionModelSettings | null>(null);
   const [providerSettingsBusy, setProviderSettingsBusy] = useState(false);
+  const [savingModel, setSavingModel] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [phoneConnectOpen, setPhoneConnectOpen] = useState(false);
   // Category a task asked the settings dialog to open on; cleared on close so the
-  const [savingModel, setSavingModel] = useState(false);
   // gear button keeps the dialog's own last category.
   const [settingsCategory, setSettingsCategory] = useState<SettingsCategory>();
   useEffect(() => {
@@ -1036,6 +1039,7 @@ export default function App() {
 
   useEffect(() => {
     selectedSessionIdRef.current = selectedSessionId;
+    setMaximizedPane((current) => current === selectedSessionId ? current : null);
   }, [selectedSessionId]);
 
 
@@ -1121,11 +1125,11 @@ export default function App() {
   }, [projectPollEnabled, loadProviders]);
 
   useEffect(() => {
+    setSessionModelSettings(null);
     if (!selectedSlot?.persisted) {
       setProviderSettingsBusy(false);
       return;
     }
-    setSessionModelSettings(null);
     let active = true;
     setProviderSettingsBusy(true);
     void sessionModelSettingsGet(selectedSlot.id)
@@ -1164,10 +1168,6 @@ export default function App() {
             true,
           );
           applyProviderCatalog(view);
-          setProviderSelectedModels((current) => ({
-            ...current,
-            [provider]: model,
-          }));
           setProviderStatuses((current) => current.map((status) => ({
             ...status,
             selectedAsDefault: status.provider === provider,
@@ -1176,6 +1176,10 @@ export default function App() {
             selectedSlot.meta = { ...selectedSlot.meta, provider, model };
             bumpSessions();
           }
+          setProviderSelectedModels((current) => ({
+            ...current,
+            [provider]: model,
+          }));
           setProviderSelectedReasoning((current) => ({
             ...current,
             [provider]: reasoning,
@@ -1690,6 +1694,10 @@ export default function App() {
               }));
           }
           if (justFinished && parentSlot) {
+            parentSlot.finishedWorkers = [
+              msg.worker.id,
+              ...(parentSlot.finishedWorkers ?? []).filter((id) => id !== msg.worker.id),
+            ].slice(0, MAX_PANES - 1);
             updateSessionPanes(parentSlot.id, (tree) => closeWorkerPane(tree, {
               parentSessionId: parentSlot.id,
               childSessionId: msg.worker.childSessionId,
@@ -2720,6 +2728,7 @@ export default function App() {
   const handlePaneClose = useCallback(
     (leafId: string) => {
       if (!paneTree || paneTree.kind === "leaf") return;
+      setMaximizedPane(null);
       const closing = paneLeaves(paneTree).find((leaf) => leaf.id === leafId);
       if (!closing) return;
       const next = closePane(paneTree, leafId);
@@ -4057,15 +4066,6 @@ export default function App() {
             selectedReasoning: providerSelectedReasoning[defaultProvider],
           }
         : null;
-  // The selected session's plan is a virtual tab (no workspace fetch: the
-  // markdown is store state) that stays open read-only after approval until
-  // the next request clears the plan.
-  const planTabVisible =
-    state.plan !== null &&
-    selectedSessionId !== null &&
-    !planTabHidden.has(selectedSessionId);
-  const planRevision = state.plan?.revision;
-  const documentTabs = useMemo<DocumentTab[]>(
   const availableModels = providerStatuses.flatMap((status) =>
     status.availability === "ready" ? providerModels[status.provider] ?? [] : [],
   );
@@ -4082,6 +4082,15 @@ export default function App() {
         ],
       }
     : null;
+  // The selected session's plan is a virtual tab (no workspace fetch: the
+  // markdown is store state) that stays open read-only after approval until
+  // the next request clears the plan.
+  const planTabVisible =
+    state.plan !== null &&
+    selectedSessionId !== null &&
+    !planTabHidden.has(selectedSessionId);
+  const planRevision = state.plan?.revision;
+  const documentTabs = useMemo<DocumentTab[]>(
     () => [
       { id: "chat", label: i18n.t("app.tabs.chat") },
       ...openDocumentTabs.map((path) => ({
@@ -4372,7 +4381,26 @@ export default function App() {
     );
   }
 
-  const paneCount = paneTree ? paneLeaves(paneTree).length : 0;
+  const leaves = paneTree ? paneLeaves(paneTree) : [];
+  const paneCount = leaves.length;
+  const targets = leaves.flatMap((leaf) => {
+    const slot = sessionsRef.current.get(leaf.sessionId);
+    return slot ? [{ leaf, name: slot.meta.name, worker: slot.meta.workerParent !== undefined }] : [];
+  });
+  const mainSlot = leaves.length ? sessionsRef.current.get(leaves[0].sessionId) : undefined;
+  const workerLayout = mainSlot && paneCount > 1 && targets.length === paneCount &&
+    leaves.slice(1).every((leaf) => sessionsRef.current.get(leaf.sessionId)?.meta.workerParent === mainSlot.id);
+  const resultOwner = workerLayout ? mainSlot : selectedSlot;
+  const results = (resultOwner?.finishedWorkers ?? []).flatMap((id) => {
+    const worker = resultOwner?.meta.workers?.find((item) => item.id === id);
+    if (!worker || worker.status.kind === "running" || worker.status.kind === "queued") return [];
+    const child = sessionsRef.current.get(worker.childSessionId);
+    return child ? [{ worker, store: child.store }] : [];
+  });
+  const resultRow = results.length ? <WorkerResults items={results} /> : null;
+  const expanded = paneCount > 1 && selectedSessionId === maximizedPane
+    ? leaves.find((leaf) => leaf.sessionId === maximizedPane)
+    : undefined;
   // The surface of one center tab, shown while it is its group's active tab.
   const renderCenterPanel = (id: DocumentTabId, visible: boolean, groupActive: DocumentTabId): ReactNode => {
     const panelClass = visible ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" : "hidden";
@@ -4396,8 +4424,21 @@ export default function App() {
           onOpen={openDocumentTab}
         >
           {paneTree ? (
-            <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-              {renderPaneNode(paneTree)}
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+              {workerLayout && !expanded ? (
+                <WorkerPaneLayout
+                  targets={targets}
+                  selected={selectedSessionId}
+                  onSelect={handleSessionSelect}
+                  renderPane={renderPaneNode}
+                  results={resultRow}
+                />
+              ) : (
+                <>
+                  <div className="min-h-0 flex-1">{renderPaneNode(expanded ?? paneTree)}</div>
+                  {resultRow}
+                </>
+              )}
             </div>
           ) : (
             <ConversationLog
@@ -4418,7 +4459,7 @@ export default function App() {
         {selectedPlan && state.phase === "plan_review" && (
           <div
             data-testid="plan-review-notice"
-            className="flex shrink-0 items-center gap-3 border-t border-border bg-card/30 px-4 py-2 text-xs"
+            className="mx-auto flex w-full max-w-[824px] shrink-0 items-center gap-3 px-3 py-2 text-xs"
           >
             <ClipboardList
               className="size-4 shrink-0 text-primary"
@@ -4639,6 +4680,11 @@ export default function App() {
         workerProfile={worker?.profile}
         canSplit={paneCount < MAX_PANES}
         canClose={paneCount > 1}
+        maximized={expanded?.id === node.id}
+        onToggleMaximize={() => {
+          if (!focused) handleSessionSelect(slot.id);
+          setMaximizedPane(expanded ? null : slot.id);
+        }}
         cancellable={slotCancellable(slot)}
         onFocus={() => handleSessionSelect(slot.id)}
         onSplit={(direction) => handlePaneSplit(node.id, direction)}
@@ -4849,6 +4895,9 @@ export default function App() {
         {/* The prompt is shared under every center tab: plan feedback, questions
             about an open report, and ordinary chat all enter here. */}
         <InstructionBox
+          targetPicker={targets.length > 1 ? (
+            <PaneTargetPicker targets={targets} selected={selectedSessionId} onSelect={handleSessionSelect} />
+          ) : undefined}
           state={state}
           predictionSessionId={selectedSlot?.persisted ? selectedSlot.id : undefined}
           onSend={handleSend}

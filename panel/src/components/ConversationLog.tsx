@@ -258,7 +258,7 @@ function VirtualizedConversationRows({
   return (
     <>
       <ConversationContent className={cn(
-        "mx-auto block w-full p-4",
+        "mx-auto block w-full max-w-[824px] px-3 py-4",
         navigable && "w-[calc(100%-3rem)]",
       )}>
         <div

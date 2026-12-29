@@ -78,7 +78,7 @@ describe("automatic role worker panels", () => {
     })).toBe(tree);
   });
 
-  it("opens three role workers in a balanced grid without repeatedly narrowing the parent", () => {
+  it("stacks three workers to the right of a full-height parent", () => {
     const main = paneLeaf("main");
     let tree = showWorkerPane(main, { parentSessionId: "main", childSessionId: "first",
       focusedLeafId: main.id, workers: [] });
@@ -87,6 +87,18 @@ describe("automatic role worker panels", () => {
     tree = showWorkerPane(tree, { parentSessionId: "main", childSessionId: "third",
       focusedLeafId: main.id, workers: [worker("first", { kind: "running" }), worker("second", { kind: "running" })] });
     expect(tree).toMatchObject({ kind: "split", direction: "horizontal",
-      a: { kind: "split", direction: "vertical" }, b: { kind: "split", direction: "vertical" } });
+      a: main, b: { kind: "split", direction: "vertical",
+        a: { sessionId: "first" }, b: { kind: "split", direction: "vertical" } } });
+    expect(paneLeaves(tree).map((leaf) => leaf.sessionId)).toEqual(["main", "first", "second", "third"]);
+  });
+
+  it("keeps a manual split intact when attaching a worker to its parent", () => {
+    const main = paneLeaf("main");
+    const manual = splitPane(main, main.id, "vertical", "other");
+    const next = showWorkerPane(manual, {
+      parentSessionId: "main", childSessionId: "worker", focusedLeafId: main.id, workers: [],
+    });
+    expect(next).toMatchObject({ direction: "vertical", a: { a: main, b: { sessionId: "worker" } },
+      b: { sessionId: "other" } });
   });
 });

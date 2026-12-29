@@ -177,6 +177,13 @@
     "copyTitle": "세션 ID {{id}} 복사"
   },
   "pane": {
+    "target": "전송 대상",
+    "main": "메인 대화",
+    "tabs": "대화 창 선택",
+    "maximize": "창 확대",
+    "restore": "분할 보기로 복원",
+    "results": "작업 결과",
+    "showResult": "{{name}} 결과 보기",
     "workerStatus": {
       "queued": "대기",
       "running": "실행 중",

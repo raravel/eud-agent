@@ -23,6 +23,7 @@ import {
   useState,
   type ClipboardEvent,
   type DragEvent,
+  type ReactNode,
 } from "react";
 import {
   AudioLinesIcon,
@@ -107,6 +108,7 @@ export interface SteerPayload {
 }
 
 export interface InstructionBoxProps {
+  targetPicker?: ReactNode;
   state: PanelState;
   predictionSessionId?: string;
   onSend(msg: ChatPayload): void;
@@ -155,6 +157,7 @@ export interface InstructionBoxProps {
 }
 
 export function InstructionBox({
+  targetPicker,
   state,
   predictionSessionId,
   onSend,
@@ -489,7 +492,12 @@ export function InstructionBox({
           {t("chat.input.dropToAttach")}
         </div>
       )}
-      <PromptInput onSubmit={handleSend}>
+      <PromptInput className="relative" onSubmit={handleSend}>
+        {targetPicker && (
+          <div data-align="block-start" className="flex w-full min-w-0 items-center px-2 pt-2">
+            {targetPicker}
+          </div>
+        )}
         {attachments.length > 0 && (
           <div
             data-align="block-start"

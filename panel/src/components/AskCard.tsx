@@ -263,11 +263,11 @@ export function AskCard({
       ref={cardRef}
       tabIndex={-1}
       aria-label={t("chat.ask.label")}
-      className="shrink-0 border-t border-border bg-card/35 px-4 py-2 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      className="mx-auto w-full max-w-[824px] shrink-0 px-3 py-2 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
     >
       <form
         onSubmit={handleSubmit}
-        className="mx-auto flex w-full max-w-3xl flex-col gap-2.5 rounded-xl border border-primary/25 bg-background/80 p-3 shadow-sm"
+        className="flex w-full flex-col gap-2.5 rounded-xl border border-border bg-card/60 p-3"
       >
         <header className="flex items-center gap-2">
           <CircleHelp className="size-4 shrink-0 text-primary" aria-hidden="true" />

@@ -116,9 +116,9 @@ export function AgentTurnStatus({
       role="status"
       aria-live="polite"
       aria-atomic="true"
-      className="mb-2 flex min-h-11 flex-col gap-2 rounded-lg border border-border bg-card/95 px-3 py-2 shadow-sm sm:flex-row sm:items-center sm:justify-between"
+      className="mb-1 flex flex-wrap items-center justify-between gap-x-3 px-1 text-muted-foreground"
     >
-      <div className="min-w-0 flex-1 text-sm">
+      <div className="min-w-0 flex-1 text-[13px]">
         <div className="flex min-w-0 items-center gap-2">
           <span
             aria-hidden
