@@ -18,6 +18,7 @@
  * and the RAG warmup state/timing (for the Header pill).
  */
 import i18n from "@/lib/i18n";
+import { startCliUpdates } from "@/components/CliUpdate";
 import { withSketchNotes } from "./sketch/model";
 import { useTranslation } from "react-i18next";
 import {
@@ -3215,6 +3216,16 @@ export default function App() {
       updateProviderStatus,
     ],
   );
+
+  useEffect(() => {
+    const refresh = (event: Event) => {
+      const provider = (event as CustomEvent<ProviderId>).detail;
+      void loadProviderCatalog(provider).catch((error: unknown) => setProviderError(provider, error));
+    };
+    window.addEventListener("cli-updated", refresh);
+    startCliUpdates();
+    return () => window.removeEventListener("cli-updated", refresh);
+  }, [loadProviderCatalog, setProviderError]);
 
   const handleProviderInstall = useCallback(
     async (provider: ProviderId) => {

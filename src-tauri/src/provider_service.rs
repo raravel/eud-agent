@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use tauri::Emitter as _;
 use zeroize::Zeroize;
 
+pub mod updates;
+
 use crate::provider::{
     ModelCapabilities, ProviderAvailability, ProviderId, ProviderModel, ProviderSettingsView,
     ProviderStatus, ProviderStatusCode, ReasoningLevel, ReasoningSelection,
@@ -43,6 +45,7 @@ struct ProviderServiceInner {
     client: reqwest::Client,
     ollama_client: reqwest::Client,
     codex_lock: tokio::sync::Mutex<()>,
+    update_locks: [tokio::sync::Mutex<()>; 2],
     claude_lock: tokio::sync::Mutex<()>,
     antigravity_lock: tokio::sync::Mutex<()>,
     opencode_lock: tokio::sync::Mutex<()>,
@@ -97,6 +100,7 @@ impl ProviderService {
                 client,
                 ollama_client,
                 codex_lock: tokio::sync::Mutex::new(()),
+                update_locks: Default::default(),
                 claude_lock: tokio::sync::Mutex::new(()),
                 antigravity_lock: tokio::sync::Mutex::new(()),
                 opencode_lock: tokio::sync::Mutex::new(()),
@@ -702,7 +706,7 @@ impl ProviderService {
                 .join("claude.exe")
                 .is_file()
             {
-                "app-managed · updates disabled"
+                "app-managed"
             } else {
                 "external executable"
             }

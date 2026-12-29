@@ -65,6 +65,19 @@
     "antigravityNotAuthenticated": "The Google authentication isn't valid. Try signing in with Google again.",
     "generic": "The provider operation couldn't be completed."
   },
+  "cli": {
+    "auto": "Update automatically on startup",
+    "update": "Update now",
+    "check": "Check version",
+    "latest": "Latest",
+    "checking": "Checking version…",
+    "downloading": "Updating {{percent}}%",
+    "updated": "Update complete",
+    "current": "Up to date",
+    "busy": "In use. Try again after the task finishes.",
+    "failed": "Version check or update failed. Check your connection and file permissions and try again.",
+    "external": "External installation. Update using the original installation tool."
+  },
   "card": {
     "newOptionalApiKey": "New optional API key",
     "optionalApiKey": "Optional API key",

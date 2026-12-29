@@ -12,9 +12,9 @@ use crate::config::{Config, DataDirs};
 
 const RELEASE_BASE: &str = "https://downloads.claude.ai/claude-code-releases";
 #[cfg(windows)]
-const CLAUDE_BIN_FILENAME: &str = "claude.exe";
+pub(crate) const CLAUDE_BIN_FILENAME: &str = "claude.exe";
 #[cfg(not(windows))]
-const CLAUDE_BIN_FILENAME: &str = "claude";
+pub(crate) const CLAUDE_BIN_FILENAME: &str = "claude";
 const MAX_MANIFEST_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -499,6 +499,16 @@ pub fn logout(dirs: &DataDirs) -> Result<(), String> {
 }
 
 pub async fn install(dirs: &DataDirs) -> Result<ClaudeAuthState, String> {
+    let (client, version) = latest_release().await?;
+    fs::create_dir_all(dirs.claude_bin_dir())
+        .map_err(|_| "provider install directory cannot be created".to_string())?;
+    let destination = dirs.claude_bin_dir().join(CLAUDE_BIN_FILENAME);
+    download_release(&client, &version, &destination, |_| {}).await?;
+    ensure_profile(dirs)?;
+    Ok(login_status(dirs))
+}
+
+pub(crate) async fn latest_release() -> Result<(reqwest::Client, String), String> {
     let client = reqwest::Client::builder()
         .https_only(true)
         .connect_timeout(std::time::Duration::from_secs(15))
@@ -524,6 +534,15 @@ pub async fn install(dirs: &DataDirs) -> Result<ClaudeAuthState, String> {
     {
         return Err("provider_protocol_changed".to_string());
     }
+    Ok((client, version.to_owned()))
+}
+
+pub(crate) async fn download_release(
+    client: &reqwest::Client,
+    version: &str,
+    destination: &Path,
+    progress: impl Fn(u8),
+) -> Result<(), String> {
     let manifest_bytes = bounded_bytes(
         client
             .get(format!("{RELEASE_BASE}/{version}/manifest.json"))
@@ -534,12 +553,7 @@ pub async fn install(dirs: &DataDirs) -> Result<ClaudeAuthState, String> {
     )
     .await?;
     let (checksum, expected_size) = manifest_artifact(&manifest_bytes, release_platform())?;
-    let destination = dirs.claude_bin_dir().join(CLAUDE_BIN_FILENAME);
-    fs::create_dir_all(dirs.claude_bin_dir())
-        .map_err(|_| "provider install directory cannot be created".to_string())?;
-    let temp = dirs
-        .claude_bin_dir()
-        .join(format!("claude-{version}-{}.tmp", uuid::Uuid::new_v4()));
+    let temp = destination.with_file_name(format!("claude-{version}-{}.tmp", uuid::Uuid::new_v4()));
     let response = client
         .get(format!(
             "{RELEASE_BASE}/{version}/{}/{CLAUDE_BIN_FILENAME}",
@@ -572,6 +586,7 @@ pub async fn install(dirs: &DataDirs) -> Result<ClaudeAuthState, String> {
                 return Err("provider binary is too large".to_string());
             }
             hasher.update(&chunk);
+            progress((size.saturating_mul(100) / expected_size) as u8);
             file.write_all(&chunk)
                 .map_err(|_| "provider binary cannot be written".to_string())?;
         }
@@ -597,20 +612,14 @@ pub async fn install(dirs: &DataDirs) -> Result<ClaudeAuthState, String> {
                 .map_err(|_| "provider binary cannot be written".to_string())?;
         }
         verify_anthropic_signature(&temp)?;
-        if destination.exists() {
-            fs::remove_file(&destination)
-                .map_err(|_| "provider binary cannot be replaced".to_string())?;
-        }
-        fs::rename(&temp, &destination)
-            .map_err(|_| "provider binary cannot be published".to_string())?;
-        ensure_profile(dirs)
+        fs::rename(&temp, destination)
+            .map_err(|_| "provider binary cannot be published".to_string())
     }
     .await;
     if result.is_err() {
         let _ = fs::remove_file(&temp);
     }
-    result?;
-    Ok(login_status(dirs))
+    result
 }
 
 fn manifest_artifact(bytes: &[u8], platform: &str) -> Result<(String, u64), String> {

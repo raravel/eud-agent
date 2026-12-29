@@ -679,8 +679,8 @@ const CODEX_RELEASE_SANDBOX_SETUP_ASSET_NAME: &str =
 const CODEX_MIN_BYTES: u64 = 1_000_000;
 
 #[derive(Debug)]
-struct CodexReleaseSpec {
-    version: String,
+pub(crate) struct CodexReleaseSpec {
+    pub(crate) version: String,
     codex: AssetSpec,
     code_mode_host: AssetSpec,
     sandbox_setup: AssetSpec,
@@ -757,8 +757,9 @@ fn parse_codex_release(bytes: &[u8]) -> anyhow::Result<CodexReleaseSpec> {
     })
 }
 
-async fn fetch_codex_release() -> anyhow::Result<CodexReleaseSpec> {
+pub(crate) async fn fetch_codex_release() -> anyhow::Result<CodexReleaseSpec> {
     let bytes = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
         .user_agent("eud-agent-bootstrap")
         .build()?
         .get(CODEX_RELEASE_API_URL)
@@ -793,21 +794,45 @@ pub async fn ensure_codex(
     let bin_dir = dirs.codex_bin_dir();
     fs::create_dir_all(&bin_dir)
         .with_context(|| format!("cannot create bin dir {}", bin_dir.display()))?;
+    emitter.emit("codex_install", 0, "checking latest codex release");
+    let release = fetch_codex_release().await?;
+    install_codex_release(&bin_dir, &release, emitter).await
+}
+
+pub(crate) fn swap_codex_bin(bin: &Path, staged: &Path) -> anyhow::Result<()> {
+    let backup = bin.with_file_name(format!("bin-old-{}", uuid::Uuid::new_v4()));
+    fs::rename(bin, &backup)?;
+    if let Err(error) = fs::rename(staged, bin) {
+        fs::rename(&backup, bin)
+            .with_context(|| format!("cannot restore {}", backup.display()))?;
+        return Err(error.into());
+    }
+    // Only remove the distribution we own. Preserve any unrelated files.
+    for name in [CODEX_BIN_FILENAME, CODEX_CODE_MODE_HOST_FILENAME, CODEX_SANDBOX_SETUP_FILENAME] {
+        let _ = fs::remove_file(backup.join(name));
+    }
+    let _ = fs::remove_dir(backup);
+    Ok(())
+}
+
+pub(crate) async fn install_codex_release(
+    bin_dir: &Path,
+    release: &CodexReleaseSpec,
+    emitter: &(dyn ProgressEmitter + Send + Sync),
+) -> anyhow::Result<PathBuf> {
     let codex_path = bin_dir.join(CODEX_BIN_FILENAME);
     let host_path = bin_dir.join(CODEX_CODE_MODE_HOST_FILENAME);
     let sandbox_setup_path = bin_dir.join(CODEX_SANDBOX_SETUP_FILENAME);
 
-    emitter.emit("codex_install", 0, "checking latest codex release");
-    let release = fetch_codex_release().await?;
     let codex_needed =
-        asset_status(&bin_dir, CODEX_BIN_FILENAME, &release.codex) != AssetStatus::Present;
+        asset_status(bin_dir, CODEX_BIN_FILENAME, &release.codex) != AssetStatus::Present;
     let host_needed = asset_status(
-        &bin_dir,
+        bin_dir,
         CODEX_CODE_MODE_HOST_FILENAME,
         &release.code_mode_host,
     ) != AssetStatus::Present;
     let sandbox_setup_needed = asset_status(
-        &bin_dir,
+        bin_dir,
         CODEX_SANDBOX_SETUP_FILENAME,
         &release.sandbox_setup,
     ) != AssetStatus::Present;
@@ -2482,6 +2507,21 @@ mod manifest {
             safe_euddraft_zip_path("release/bin/euddraft.exe").unwrap(),
             PathBuf::from("release/bin/euddraft.exe")
         );
+    }
+
+    #[test]
+    fn codex_swap_restores_previous_distribution_on_error() {
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        fs::write(bin.join(CODEX_BIN_FILENAME), "old").unwrap();
+        assert!(swap_codex_bin(&bin, &root.path().join("missing")).is_err());
+        assert_eq!(fs::read(bin.join(CODEX_BIN_FILENAME)).unwrap(), b"old");
+        let new = root.path().join("new");
+        fs::create_dir(&new).unwrap();
+        fs::write(new.join(CODEX_BIN_FILENAME), "new").unwrap();
+        swap_codex_bin(&bin, &new).unwrap();
+        assert_eq!(fs::read(bin.join(CODEX_BIN_FILENAME)).unwrap(), b"new");
     }
 
     #[test]

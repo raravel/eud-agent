@@ -65,6 +65,19 @@
     "antigravityNotAuthenticated": "Google 인증이 유효하지 않습니다. Google 로그인을 다시 시도해 주세요.",
     "generic": "제공자 작업을 완료하지 못했습니다."
   },
+  "cli": {
+    "auto": "앱 시작 시 자동 업데이트",
+    "update": "지금 업데이트",
+    "check": "버전 확인",
+    "latest": "최신 버전",
+    "checking": "버전 확인 중…",
+    "downloading": "업데이트 중 {{percent}}%",
+    "updated": "업데이트 완료",
+    "current": "최신 버전입니다.",
+    "busy": "사용 중입니다. 작업이 끝난 후 다시 시도하세요.",
+    "failed": "버전 확인 또는 업데이트에 실패했습니다. 연결과 파일 권한을 확인한 후 다시 시도하세요.",
+    "external": "외부 설치본입니다. 설치할 때 사용한 도구로 업데이트하세요."
+  },
   "card": {
     "newOptionalApiKey": "새 선택적 API 키",
     "optionalApiKey": "선택적 API 키",

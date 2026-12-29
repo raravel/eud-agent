@@ -1495,7 +1495,7 @@ checksum = "d817e038c30374a4bcb22f94d0a8a0e216958d4c3dcde369b1439fec4bdda6e6"
 
 [[package]]
 name = "eud-agent"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -1521,6 +1521,7 @@ dependencies = [
  "rmcp",
  "rust-i18n",
  "security-framework",
+ "semver",
  "serde",
  "serde_json",
  "sha2",
@@ -1534,6 +1535,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "tauri-winrt-notification",
+ "tempfile",
  "thiserror 1.0.69",
  "tokio",
  "tokio-tungstenite",

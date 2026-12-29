@@ -1,6 +1,6 @@
 [package]
 name = "eud-agent"
-version = "1.4.0"
+version = "1.4.1"
 description = "External AI agent for EUD Editor 3"
 edition = "2021"
 rust-version = "1.77.2"
@@ -19,6 +19,8 @@ tauri-build = { version = "2", features = [] }
 sha2 = "0.10"
 
 [dependencies]
+semver = "1"
+tempfile = "3"
 tauri = { version = "2", features = ["tray-icon", "unstable"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-shell = "2"

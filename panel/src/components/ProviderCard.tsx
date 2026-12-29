@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { CliUpdate } from "./CliUpdate";
 import { Input } from "@/components/ui/input";
 import {
   RadioGroup,
@@ -209,7 +210,7 @@ export function ProviderCard({
           <p className="mt-1 text-sm leading-5 text-muted-foreground">
             {PROVIDER_DESCRIPTIONS[status.provider]}
           </p>
-          {status.provider === "claude-code" && (version || channel) && (
+          {status.provider === "claude-code" && !("__TAURI_INTERNALS__" in window) && (version || channel) && (
             <p className="mt-1 text-xs text-muted-foreground">
               CLI {version ?? t("providers.card.versionUnknown")}
               {channel ? ` · ${channel}` : ""}
@@ -220,6 +221,10 @@ export function ProviderCard({
       </div>
 
 
+      {(status.provider === "codex" || status.provider === "claude-code") &&
+        status.availability !== "needs-install" && (
+          <CliUpdate provider={status.provider} disabled={operationBusy} />
+        )}
       {showDefaultControl && (
         <RadioGroup
           name="default-provider"
