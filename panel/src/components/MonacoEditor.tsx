@@ -20,7 +20,7 @@ import Editor, { type OnMount } from "@monaco-editor/react";
 // Side-effect: bind Monaco to the local npm bundle (no CDN loader) and register
 // the panel theme. Lives in THIS lazy module so the monaco bundle + workers are
 // async-split with it.
-import "@/editor/monaco";
+import { monaco } from "@/editor/monaco";
 import { EUD_AGENT_THEME } from "@/editor/monacoTheme";
 import type { FileLineTarget } from "@/lib/projectFiles";
 
@@ -31,6 +31,8 @@ export interface MonacoEditorProps {
   onChange?(next: string): void;
   /** Monaco language id. Defaults to plaintext for existing callers. */
   language?: string;
+  /** Infer the grammar from Monaco's registry without sharing a model across tabs. */
+  fileName?: string;
   /** CSS height of the editor surface. */
   height?: string | number;
   /** Highlight-only viewer: no edits, no hover/suggest from the language service. */
@@ -46,10 +48,19 @@ export interface MonacoEditorProps {
 
 type MonacoInstance = Parameters<OnMount>[0];
 
+function fileLanguage(path: string) {
+  const name = path.split("/").pop()!.toLowerCase();
+  return monaco.languages.getLanguages().find(({ filenames, extensions }) =>
+    filenames?.some((file) => name === file.toLowerCase()) ||
+    extensions?.some((ext) => name.endsWith(ext.toLowerCase())),
+  )?.id ?? "plaintext";
+}
+
 export default function MonacoEditor({
   value,
   onChange,
-  language = "plaintext",
+  language,
+  fileName,
   height = "288px",
   readOnly = false,
   ariaLabel,
@@ -81,7 +92,7 @@ export default function MonacoEditor({
   return (
     <Editor
       height={height}
-      defaultLanguage={language}
+      defaultLanguage={language ?? (fileName ? fileLanguage(fileName) : "plaintext")}
       value={value}
       onMount={setEditor}
       onChange={(v) => onChange?.(v ?? "")}

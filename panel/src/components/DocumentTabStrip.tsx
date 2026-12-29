@@ -38,7 +38,6 @@ export type CenterSplitSide = "right" | "down";
 export interface DocumentTabStripProps {
   tabs: DocumentTab[];
   activeTab: DocumentTabId;
-  /** Whether this strip's group has focus (its active tab is underlined). */
   focused?: boolean;
   onSelect(id: DocumentTabId): void;
   onClose(id: DocumentTabId): void;
@@ -99,7 +98,7 @@ export function DocumentTabStrip({
     <div
       role="tablist"
       aria-label={t("workspace.tabs.label")}
-      className="relative flex h-10 shrink-0 items-stretch gap-0.5 overflow-x-auto border-b border-border bg-card/40 px-1"
+      className="relative flex h-10 shrink-0 items-stretch gap-1 overflow-x-auto bg-background px-1.5 py-1"
       onDragOver={(event) => {
         if (accept(event) && event.target === event.currentTarget) setDropIndex(tabs.length);
       }}
@@ -140,10 +139,10 @@ export function DocumentTabStrip({
                   if (event.button === 1 && tab.id !== "chat") onClose(tab.id);
                 }}
                 className={cn(
-                  "group relative flex w-60 min-w-[120px] shrink items-stretch border-b-2 text-xs transition-colors",
+                  "group relative flex w-60 min-w-[120px] shrink items-stretch rounded-md text-xs transition-colors",
                   active
-                    ? cn("bg-background text-foreground", focused ? "border-primary" : "border-muted-foreground/40")
-                    : "border-transparent text-muted-foreground hover:bg-muted hover:text-foreground",
+                    ? cn("font-medium text-foreground", focused ? "bg-muted" : "bg-muted/60")
+                    : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
                   draggingTab === tab.id && "opacity-50",
                 )}
               >

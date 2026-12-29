@@ -73,6 +73,11 @@
     "open": "Open {{path}}"
   },
   "document": {
+    "mediaError": "Cannot display this file. Check its format and whether it is damaged.",
+    "mediaReadError": "Cannot read this file. The size limit is 64 MiB.",
+    "zoomIn": "Zoom in",
+    "zoomOut": "Zoom out",
+    "fit": "Fit to window",
     "approvedPlan": "Approved plan · r{{revision}}",
     "accepted": "Accepted · r{{revision}}",
     "review": "Document under review",

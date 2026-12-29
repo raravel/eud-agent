@@ -73,6 +73,11 @@
     "open": "{{path}} 열기"
   },
   "document": {
+    "mediaError": "파일을 표시할 수 없습니다. 파일 형식과 손상 여부를 확인하세요.",
+    "mediaReadError": "파일을 읽을 수 없습니다. 최대 크기는 64MiB입니다.",
+    "zoomIn": "확대",
+    "zoomOut": "축소",
+    "fit": "화면에 맞추기",
     "approvedPlan": "승인된 계획 · r{{revision}}",
     "accepted": "확정됨 · r{{revision}}",
     "review": "검토 대상 문서",

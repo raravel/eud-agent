@@ -8,8 +8,8 @@
  * C-like enough for it; the language service is muted in `@/editor/monaco`);
  * an HTML file renders in a sandboxed frame (HtmlPreview) with a switch to its
  * highlighted source, which a search match opens directly;
- * other UTF-8 text (Python, JSON, ...) renders as preformatted source. A
- * binary or oversized file shows the backend's notice instead of content.
+ * other text uses read-only Monaco. Images and audio load as raw bytes,
+ * while other binary or oversized files show the backend's notice.
  * Loading/error/empty states are the parent's (App) responsibility per
  * selected path; the tab path drives rendering even when the file has left
  * the listed tree.
@@ -21,6 +21,7 @@ import { Suspense, lazy, useEffect, useMemo, useState, type MouseEvent } from "r
 
 import { DiagramResponse } from "@/components/ai-elements/response";
 import { HtmlPreview, isPreviewableHtml } from "@/components/HtmlPreview";
+import { mediaType, WorkspaceMedia } from "./WorkspaceMedia";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -93,6 +94,7 @@ export function WorkspaceDocument({
   const eps = lowerPath.endsWith(".eps");
   const html = /\.html?$/.test(lowerPath);
   const previewable = isPreviewableHtml(path);
+  const media = mediaType(path);
   const [mode, setMode] = useState<"preview" | "source">(revealLine ? "source" : "preview");
   // A search match asks for a line, which only the source has; opening the
   // file without one shows the page again.
@@ -107,7 +109,7 @@ export function WorkspaceDocument({
   const showPreview = previewable && mode === "preview" && !opening && !error;
   // The editor owns its scroll surface, so its wrapper drops the padded
   // document scroll container the other renderings use.
-  const showEditor = (eps || html) && !showPreview && content !== null && !error && !notice;
+  const showEditor = !markdown && !media && !showPreview && content !== null && !error && !notice;
   const markdownContent = useMemo(
     () =>
       markdown && content !== null
@@ -194,7 +196,7 @@ export function WorkspaceDocument({
       </div>
       <div
         className={
-          showEditor || showPreview
+          showEditor || showPreview || media
             ? "min-h-0 flex-1 overflow-hidden"
             : "min-h-0 flex-1 overflow-y-auto p-4"
         }
@@ -220,6 +222,15 @@ export function WorkspaceDocument({
           >
             {error}
           </div>
+        ) : media ? (
+          active && (
+            <WorkspaceMedia
+              key={path}
+              workspaceId={workspace.workspaceId}
+              path={path}
+              type={media}
+            />
+          )
         ) : notice ? (
           <div
             role="status"
@@ -242,24 +253,21 @@ export function WorkspaceDocument({
           >
             <MonacoEditor
               value={content}
-              language={html ? "html" : "typescript"}
+              language={html ? "html" : eps ? "typescript" : undefined}
+              fileName={path}
               height="100%"
               readOnly
               ariaLabel={t("workspace.document.source", { path })}
               revealLine={revealLine}
             />
           </Suspense>
-        ) : markdown ? (
+        ) : (
           <div
             className="mx-auto max-w-4xl text-sm leading-7"
             onClick={handleClick}
           >
             <DiagramResponse mode="static">{markdownContent ?? content}</DiagramResponse>
           </div>
-        ) : (
-          <pre className="overflow-x-auto whitespace-pre-wrap break-words rounded border border-border bg-muted/30 p-4 font-mono text-xs leading-6">
-            {content}
-          </pre>
         )}
       </div>
     </article>

@@ -1,8 +1,13 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { WorkspaceDocument } from "./WorkspaceDocument";
-import type { WorkspaceListResponse } from "@/lib/ipc";
+import { workspaceReadBytes, type WorkspaceListResponse } from "@/lib/ipc";
+
+vi.mock("@/lib/ipc", async (original) => ({
+  ...(await original<typeof import("@/lib/ipc")>()),
+  workspaceReadBytes: vi.fn(),
+}));
 
 // Monaco is module-mocked with a textarea double (vitest.config.ts): the
 // viewer's contract is which surface it picks and with what props.
@@ -136,15 +141,54 @@ describe("WorkspaceDocument", () => {
     expect(screen.getByText("프로젝트 파일")).toBeInTheDocument();
   });
 
-  it("renders other project text files as preformatted source", () => {
-    const { view } = renderDocument({
-      path: "src/patch.py",
-      file: entry("src/patch.py"),
-      content: "print('x')",
+  it.each(["src/patch.py", "notes.txt", "main.JS", "config.json", "LICENSE"])(
+    "opens %s in the read-only editor",
+    async (path) => {
+      renderDocument({ path, file: entry(path), content: "example" });
+      const editor = await screen.findByRole("textbox", { name: path + " 소스" });
+      expect(editor).toHaveValue("example");
+      expect(editor).toHaveAttribute("readonly");
+    },
+  );
+
+  describe("media", () => {
+    const media = { file: null, content: null, notice: "binary" };
+    beforeAll(() => {
+      vi.mocked(workspaceReadBytes).mockResolvedValue(new Uint8Array([1]));
+      Object.assign(URL, { createObjectURL: vi.fn(() => "blob:media"), revokeObjectURL: vi.fn() });
     });
-    expect(view.container.querySelector("pre")).toHaveTextContent("print('x')");
-    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
-    expect(screen.getByText("프로젝트 파일")).toBeInTheDocument();
+    afterEach(() => vi.clearAllMocks());
+
+    it("loads MP3 bytes into native controls and releases the URL", async () => {
+      const { view } = renderDocument({ ...media, path: "music.MP3" });
+      const audio = await screen.findByLabelText("music.MP3");
+      expect(audio).toBeInstanceOf(HTMLAudioElement);
+      expect(audio).toHaveAttribute("controls");
+      expect(audio).toHaveAttribute("src", "blob:media");
+      expect(workspaceReadBytes).toHaveBeenCalledWith(workspace.workspaceId, "music.MP3");
+      view.unmount();
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:media");
+    });
+
+    it("zooms with buttons and wheel, resets to fit, and reports a decode error", async () => {
+      renderDocument({ ...media, path: "assets/photo.png" });
+      const image = await screen.findByRole("img", { name: "assets/photo.png" });
+      fireEvent.click(screen.getByRole("button", { name: "확대" }));
+      expect(screen.getByText("125%")).toBeInTheDocument();
+      fireEvent.wheel(image, { deltaY: -100 });
+      expect(screen.getByText("156%")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "화면에 맞추기" }));
+      expect(screen.getByText("100%")).toBeInTheDocument();
+      fireEvent.error(image);
+      expect(screen.getByRole("alert")).toBeInTheDocument();
+    });
+
+    it("does not load hidden audio tabs or files that failed validation", () => {
+      renderDocument({ ...media, path: "track.wav", active: false });
+      renderDocument({ ...media, path: "track.ogg", error: "denied" });
+      expect(screen.getByRole("alert")).toHaveTextContent("denied");
+      expect(workspaceReadBytes).not.toHaveBeenCalled();
+    });
   });
 
   it("shows the closed-file notice instead of content or an error", () => {
