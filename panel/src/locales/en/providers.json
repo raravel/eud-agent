@@ -106,9 +106,11 @@
   "prompt": {
     "input": "Input",
     "cachedInput": "Cached input",
+    "cacheWrite": "Cache write",
     "output": "Output",
     "reasoning": "Reasoning",
     "sessionTotal": "Session total",
+    "contextTokens": "{{tokens}} tokens",
     "sessionModel": "Session model",
     "selectModel": "Select a model",
     "reasoningStep": "Reasoning level",

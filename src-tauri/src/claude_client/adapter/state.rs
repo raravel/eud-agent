@@ -153,6 +153,7 @@ impl ProviderAdapter for ProductionClaudeCodeAdapter {
                         .map_err(ProviderRuntimeError::Protocol)?,
                     message: json!({"type":"user","message":{"role":"user","content":[{"type":"text","text":"/compact"}]},"parent_tool_use_id":Value::Null}),
                     require_mcp: false,
+                    context_window: None,
                     max_output_bytes: MAX_STDOUT_BYTES,
                     cancellation,
                     events: Some(events),

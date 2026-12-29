@@ -78,19 +78,23 @@ pub(super) fn parse_claude_usage(
     if cache_write < 0 {
         return None;
     }
+    let total = input
+        .checked_add(cached)?
+        .checked_add(u64::try_from(cache_write).ok()?)?
+        .checked_add(output)?;
     let breakdown = crate::ipc::TokenUsageBreakdown {
         input_tokens: i64::try_from(input).ok()?,
         cached_input_tokens: i64::try_from(cached).ok()?,
         cache_write_input_tokens: cache_write,
         output_tokens: i64::try_from(output).ok()?,
         reasoning_output_tokens: 0,
-        total_tokens: i64::try_from(input.checked_add(output)?).ok()?,
+        total_tokens: i64::try_from(total).ok()?,
     };
     Some(crate::provider_runtime::NormalizedUsage {
         input_tokens: Some(input),
         cached_input_tokens: Some(cached),
         output_tokens: Some(output),
-        total_tokens: Some(input.saturating_add(output)),
+        total_tokens: Some(total),
         context_usage: Some(crate::ipc::ContextUsage {
             last: breakdown.clone(),
             total: breakdown,

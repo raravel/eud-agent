@@ -20,6 +20,7 @@ pub(super) struct StreamProcessRequest<'a> {
     pub(super) args: Vec<String>,
     pub(super) message: Value,
     pub(super) require_mcp: bool,
+    pub(super) context_window: Option<u64>,
     pub(super) max_output_bytes: usize,
     pub(super) cancellation: tokio::sync::watch::Receiver<u64>,
     pub(super) events: Option<tokio::sync::mpsc::Sender<AdapterEvent>>,
@@ -71,6 +72,7 @@ impl ProductionClaudeCodeAdapter {
             args,
             message,
             require_mcp,
+            context_window,
             max_output_bytes,
             mut cancellation,
             events,
@@ -249,7 +251,12 @@ impl ProductionClaudeCodeAdapter {
                             if parser.result.is_none() {
                                 return Err(ProviderRuntimeError::Protocol("provider_protocol_changed".to_string()));
                             }
-                            if let Some(usage) = parser.usage {
+                            if let Some(mut usage) = parser.usage {
+                                if let Some(context) = &mut usage.context_usage {
+                                    context.model_context_window = context.model_context_window.or_else(|| {
+                                        i64::try_from(context_window?).ok().filter(|size| *size > 0)
+                                    });
+                                }
                                 send_event(&events, identity, AdapterEventKind::Usage(usage)).await?;
                             }
                             send_event(&events, identity, AdapterEventKind::ResponseFinished { response_id, finish_reason: Some("end_turn".to_string()), complete: true }).await?;

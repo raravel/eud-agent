@@ -124,6 +124,11 @@ impl ProductionClaudeCodeAdapter {
                 args,
                 message,
                 require_mcp: true,
+                context_window: request
+                    .binding
+                    .capabilities
+                    .as_ref()
+                    .and_then(|caps| caps.context_window),
                 max_output_bytes: MAX_STDOUT_BYTES,
                 cancellation: request.cancellation,
                 events: Some(events),

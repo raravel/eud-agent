@@ -19,7 +19,7 @@ const PERCENT_FORMATTER = new Intl.NumberFormat("ko-KR", {
   style: "percent",
   maximumFractionDigits: 1,
 });
-const TOKEN_FORMATTER = new Intl.NumberFormat("ko-KR", {
+const TOKEN_FORMATTER = new Intl.NumberFormat("en-US", {
   notation: "compact",
   maximumFractionDigits: 1,
 });
@@ -110,12 +110,17 @@ export function ContextTrigger({ children, ...props }: ContextTriggerProps) {
           variant="ghost"
           size="sm"
           aria-label={`컨텍스트 ${percentage} 사용`}
+          className={ratio >= 0.95
+            ? "text-red-500 hover:text-red-500"
+            : ratio >= 0.8
+              ? "text-orange-500 hover:text-orange-500"
+              : "text-muted-foreground"}
           {...props}
         >
-          <span className="font-mono text-xs text-muted-foreground tabular-nums">
+          <ContextIcon />
+          <span className="font-mono text-xs tabular-nums">
             {percentage}
           </span>
-          <ContextIcon />
         </Button>
       )}
     </HoverCardTrigger>
@@ -157,6 +162,11 @@ export function ContextContentHeader({
             </span>
           </div>
           <Progress
+            className={ratio >= 0.95
+              ? "[&>div]:bg-red-500"
+              : ratio >= 0.8
+                ? "[&>div]:bg-orange-500"
+                : undefined}
             aria-label="컨텍스트 사용률"
             value={ratio * PERCENT_MAX}
           />

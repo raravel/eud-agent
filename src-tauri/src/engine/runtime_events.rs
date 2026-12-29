@@ -44,19 +44,20 @@ impl<S: EventSink> SessionRuntimeEventSink<S> {
         let turn_id = self.response_id.lock().clone().ok_or_else(|| {
             ProviderRuntimeError::Protocol("context usage has no active response".to_string())
         })?;
-        if let Err(error) = self
+        let token_usage = self
             .sessions
             .update_context_usage(&self.session_id, token_usage.clone())
-        {
-            eprintln!(
-                "eud-agent: context usage persistence failed: session={} error={error}",
-                self.session_id
-            );
-        }
+            .unwrap_or_else(|error| {
+                eprintln!(
+                    "eud-agent: context usage persistence failed: session={} error={error}",
+                    self.session_id
+                );
+                token_usage.clone()
+            });
         self.sink
             .emit(EngineEvent::ContextUsage(ipc::ContextUsageEvent {
                 turn_id,
-                token_usage: token_usage.clone(),
+                token_usage,
             }))
             .map_err(|error| ProviderRuntimeError::Transport(error.to_string()))
     }

@@ -106,9 +106,11 @@
   "prompt": {
     "input": "입력",
     "cachedInput": "캐시 입력",
+    "cacheWrite": "캐시 쓰기",
     "output": "출력",
     "reasoning": "추론",
     "sessionTotal": "세션 누적",
+    "contextTokens": "{{tokens}} 토큰",
     "sessionModel": "세션 모델",
     "selectModel": "모델 선택",
     "reasoningStep": "추론 단계",

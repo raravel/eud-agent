@@ -20,6 +20,8 @@ pub(super) struct ClaudeStreamParser {
     pub(super) result: Option<String>,
     result_seen: bool,
     pub(super) usage: Option<NormalizedUsage>,
+    main_model: Option<String>,
+    last_usage: Option<crate::ipc::TokenUsageBreakdown>,
     pub(super) is_error: bool,
     pub(super) error_code: Option<String>,
     pub(super) tool_parts: BTreeMap<u64, (Option<String>, String, String)>,
@@ -104,6 +106,7 @@ impl ClaudeStreamParser {
         match value.get("type").and_then(Value::as_str) {
             Some("system") if value.get("subtype").and_then(Value::as_str) == Some("init") => {
                 self.initialized = true;
+                self.main_model = value["model"].as_str().map(str::to_owned);
                 self.session_id = value
                     .get("session_id")
                     .and_then(Value::as_str)
@@ -166,6 +169,21 @@ impl ClaudeStreamParser {
                 self.is_error = value.get("subtype").and_then(Value::as_str) != Some("success")
                     || value.get("is_error").and_then(Value::as_bool) != Some(false);
                 self.usage = value.get("usage").and_then(parse_claude_usage);
+                if let Some(context) = self.usage.as_mut().and_then(|u| u.context_usage.as_mut()) {
+                    // The result aggregates all requests. Only the last main message
+                    // describes the context still in use after tool calls.
+                    if let Some(last) = self.last_usage.take() {
+                        context.last = last;
+                    }
+                    context.model_context_window = value["modelUsage"]
+                        .as_object()
+                        .and_then(|models| match models.len() {
+                            1 => models.values().next(),
+                            _ => models.get(self.main_model.as_ref()?),
+                        })
+                        .and_then(|model| model["contextWindow"].as_i64())
+                        .filter(|size| *size > 0);
+                }
                 if self.is_error {
                     // A named API error (assistant line or retry) beats the result subtype,
                     // which reads "success" even when authentication failed.
@@ -184,6 +202,17 @@ impl ClaudeStreamParser {
                     } else {
                         map_claude_error(error)
                     });
+                }
+                if value["type"] == "assistant" && value["parent_tool_use_id"].is_null() {
+                    let message = &value["message"];
+                    if let Some(context) =
+                        parse_claude_usage(&message["usage"]).and_then(|usage| usage.context_usage)
+                    {
+                        self.last_usage = Some(context.last);
+                        if let Some(model) = message["model"].as_str() {
+                            self.main_model = Some(model.to_owned());
+                        }
+                    }
                 }
                 self.apply_message(value, &mut events);
             }
@@ -381,6 +410,36 @@ pub(super) fn tool_list(names: &[&str]) -> String {
 mod tests {
     use super::ClaudeStreamParser;
     use serde_json::json;
+
+    #[test]
+    fn claude_context_uses_last_main_response_and_whole_turn_totals() {
+        let mut parser = ClaudeStreamParser::default();
+        for (parent, model, input) in [(None, "main", 3), (Some("tool"), "child", 20)] {
+            parser
+                .apply(&json!({
+                    "type":"assistant","parent_tool_use_id":parent,
+                    "message":{"model":model,"content":[],"usage":{
+                        "input_tokens":input,"cache_read_input_tokens":80,
+                        "cache_creation_input_tokens":10,"output_tokens":2
+                    }}
+                }))
+                .unwrap();
+        }
+        parser
+            .apply(&json!({
+                "type":"result","subtype":"success","is_error":false,
+                "modelUsage":{"child":{"contextWindow":500},"main":{"contextWindow":100}},
+                "usage":{"input_tokens":23,"cache_read_input_tokens":160,
+                    "cache_creation_input_tokens":20,"output_tokens":4}
+            }))
+            .unwrap();
+        let usage = parser.usage.unwrap();
+        let context = usage.context_usage.unwrap();
+        assert_eq!(context.last.total_tokens, 95);
+        assert_eq!(context.model_context_window, Some(100));
+        assert_eq!(context.total.total_tokens, 207);
+        assert_eq!(usage.total_tokens, Some(207));
+    }
 
     fn parse_init(tools: &[&str]) -> ClaudeStreamParser {
         let mut parser = ClaudeStreamParser::default();

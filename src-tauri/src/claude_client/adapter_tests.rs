@@ -191,13 +191,14 @@ exit 0
     let mut adapter = adapter(&fixture.0, &script);
     let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(0_u64);
     let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(16);
-    let outcome = adapter
-        .run_step(
-            foreground_request(&fixture.0, 7, 0, Some("native-session"), cancel_rx),
-            events_tx,
-        )
-        .await
-        .unwrap();
+    let mut request = foreground_request(&fixture.0, 7, 0, Some("native-session"), cancel_rx);
+    request
+        .binding
+        .capabilities
+        .as_mut()
+        .unwrap()
+        .context_window = Some(200_000);
+    let outcome = adapter.run_step(request, events_tx).await.unwrap();
 
     assert!(matches!(outcome, AdapterStepOutcome::Completed {
         output: AdapterOutput::Text(ref text),
@@ -235,11 +236,11 @@ exit 0
             cache_write_input_tokens: 6,
             output_tokens: 7,
             reasoning_output_tokens: 0,
-            total_tokens: 20
+            total_tokens: 30
         }
     );
     assert_eq!(context.total, context.last);
-    assert_eq!(context.model_context_window, None);
+    assert_eq!(context.model_context_window, Some(200_000));
     let args: Value = serde_json::from_slice(&std::fs::read(&args_file).unwrap()).unwrap();
     let args = args.as_array().unwrap();
     assert!(args.iter().any(|value| value == "--resume"));

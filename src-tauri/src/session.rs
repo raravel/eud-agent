@@ -1186,12 +1186,20 @@ impl SessionStore {
     pub fn update_context_usage(
         &self,
         id: &str,
-        context_usage: crate::ipc::ContextUsage,
-    ) -> anyhow::Result<()> {
+        mut context_usage: crate::ipc::ContextUsage,
+    ) -> anyhow::Result<crate::ipc::ContextUsage> {
         let _guard = self.lock()?;
         let mut record = self.load_unlocked(id)?;
-        record.context_usage = Some(context_usage);
-        self.save_unlocked(&record)
+        // Claude launches a new CLI process per turn. Its result.usage
+        // covers that invocation, while Codex already reports thread totals.
+        if record.provider_binding.provider == crate::provider::ProviderId::ClaudeCode {
+            if let Some(previous) = &record.context_usage {
+                Self::add_tokens(&mut context_usage.total, &previous.total);
+            }
+        }
+        record.context_usage = Some(context_usage.clone());
+        self.save_unlocked(&record)?;
+        Ok(context_usage)
     }
     /// Fold a `delegate_read` child's provider usage into the session's
     /// cumulative `total` without touching `last`, which stays the parent's own
@@ -1211,8 +1219,16 @@ impl SessionStore {
                 total: crate::ipc::TokenUsageBreakdown::default(),
                 model_context_window: child.model_context_window,
             });
-        let total = &mut usage.total;
-        let add = &child.total;
+        Self::add_tokens(&mut usage.total, &child.total);
+        record.context_usage = Some(usage.clone());
+        self.save_unlocked(&record)?;
+        Ok(usage)
+    }
+
+    fn add_tokens(
+        total: &mut crate::ipc::TokenUsageBreakdown,
+        add: &crate::ipc::TokenUsageBreakdown,
+    ) {
         total.input_tokens = total.input_tokens.saturating_add(add.input_tokens);
         total.cached_input_tokens = total
             .cached_input_tokens
@@ -1225,9 +1241,6 @@ impl SessionStore {
             .reasoning_output_tokens
             .saturating_add(add.reasoning_output_tokens);
         total.total_tokens = total.total_tokens.saturating_add(add.total_tokens);
-        record.context_usage = Some(usage.clone());
-        self.save_unlocked(&record)?;
-        Ok(usage)
     }
     /// Atomically persist provider conversation state and pending review ownership.
     pub fn update_runtime_state(
@@ -2686,6 +2699,31 @@ mod tests {
             "panelLog": null
         });
         fs::write(store.record_path(&id), serde_json::to_vec(&legacy).unwrap()).unwrap();
+    #[test]
+    fn claude_context_accumulates_turns_but_replaces_current_usage() {
+        let (base, store) = store("claude-context");
+        let mut record = sample_record(&new_session_id(), "Claude");
+        record.meta.provider = crate::provider::ProviderId::ClaudeCode;
+        record.meta.model = "claude-sonnet-4-6".into();
+        record.provider_binding = crate::provider::ProviderBinding::new(
+            record.meta.provider,
+            record.meta.model.clone(),
+            None,
+        )
+        .unwrap();
+        store.save(&record).unwrap();
+        let id = &record.meta.id;
+        store.update_context_usage(id, sample_usage()).unwrap();
+        let mut next = sample_usage();
+        next.last.total_tokens = 5;
+        store.update_context_usage(id, next.clone()).unwrap();
+        let saved = store.load(id).unwrap().context_usage.unwrap();
+        assert_eq!(saved.last, next.last);
+        assert_eq!(saved.total.total_tokens, 116);
+        assert_eq!(saved.total.cache_write_input_tokens, 2);
+        fs::remove_dir_all(base).ok();
+    }
+
 
         let loaded = store.load(&id).unwrap();
         assert_eq!(loaded.meta.last_conversation_at, 1_718_009_999_000);
