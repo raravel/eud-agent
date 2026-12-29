@@ -276,25 +276,17 @@ async fn run_bootstrap_inner(
     if config.model.name.trim().is_empty() {
         config.model.name = bootstrap::DEFAULT_MODEL_NAME.to_string();
     }
-    // Re-fetch the release manifest whenever we are about to (re)download the RAG
-    // index, not only when the pin is empty/wrong-version. A pinned sha256 goes
-    // stale if the `rag-index.bin` under the same version tag was republished with
-    // new content (the version field did not change), which would otherwise leave
-    // existing installs verifying a freshly-downloaded binary against a dead hash
-    // forever. When the asset is already Present on disk this branch is skipped, so
-    // a healthy install pays no extra network cost.
-    let rag_needs_download = bootstrap::asset_status(
+    // Setup may also run for unrelated assets. Keep a verified cache when offline.
+    let cached = bootstrap::asset_status(
         &dirs.rag_dir(),
         bootstrap::RAG_INDEX_FILENAME,
         &config.rag_index,
-    )
-    .needs_download();
-    if config.rag_index.sha256.trim().is_empty()
-        || config.rag_index.version != bootstrap::REQUIRED_RAG_INDEX_VERSION
-        || rag_needs_download
-    {
-        emitter.emit("bootstrap", 0, "fetching release manifest");
-        config.rag_index = bootstrap::fetch_release_manifest().await?;
+    ) == bootstrap::AssetStatus::Present;
+    emitter.emit("bootstrap", 0, "fetching release manifest");
+    match latest_rag_manifest().await {
+        Ok(spec) => config.rag_index = spec,
+        Err(error) if cached => eprintln!("Using installed RAG index: {error:#}"),
+        Err(error) => return Err(error),
     }
     bootstrap::bootstrap_assets(dirs, &config, emitter).await?;
     // Preserve project/provider/path changes made while the assets were downloading.
@@ -309,17 +301,22 @@ async fn run_bootstrap_inner(
 /// keeps the installed index (offline, slow network).
 const RAG_REFRESH_MANIFEST_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// The index a ready install should move to: the current generation's manifest when
-/// it names a different digest than the installed one. `None` while setup has not
-/// finished (its own bootstrap installs the index) and for a manifest of any other
-/// generation.
+async fn latest_rag_manifest() -> anyhow::Result<crate::config::AssetSpec> {
+    tokio::time::timeout(
+        RAG_REFRESH_MANIFEST_WAIT,
+        bootstrap::fetch_release_manifest(),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("rag-index release manifest did not answer in time"))?
+}
+
+/// Refresh a ready install only when the published bytes changed.
 fn rag_refresh_target(
     dirs: &DataDirs,
     config: &Config,
     manifest: crate::config::AssetSpec,
 ) -> Option<crate::config::AssetSpec> {
     if bootstrap::needs_bootstrap(dirs, config)
-        || manifest.version != bootstrap::REQUIRED_RAG_INDEX_VERSION
         || manifest
             .sha256
             .eq_ignore_ascii_case(config.rag_index.sha256.trim())
@@ -329,10 +326,8 @@ fn rag_refresh_target(
     Some(manifest)
 }
 
-/// Startup check for a RAG index republished under the generation this app requires.
-/// A healthy install otherwise never looks at the release again, so a rebuilt corpus
-/// would reach it only through a generation bump and an app release. Downloads the new
-/// index next to the old one, verifies it and replaces it atomically; the running
+/// Check the latest stable RAG release independently of its generation.
+/// Download and verify the index before replacing it atomically. The running
 /// process keeps the index it loaded, so the new one is used from the next start.
 /// Returns whether the index was replaced. Any failure keeps the installed index.
 pub async fn refresh_installed_rag_index(dirs: &DataDirs) -> anyhow::Result<bool> {
@@ -346,12 +341,7 @@ pub async fn refresh_installed_rag_index(dirs: &DataDirs) -> anyhow::Result<bool
     if bootstrap::needs_bootstrap(dirs, &config) {
         return Ok(false);
     }
-    let manifest = tokio::time::timeout(
-        RAG_REFRESH_MANIFEST_WAIT,
-        bootstrap::fetch_release_manifest(),
-    )
-    .await
-    .map_err(|_| anyhow::anyhow!("rag-index release manifest did not answer in time"))??;
+    let manifest = latest_rag_manifest().await?;
     let Some(target) = rag_refresh_target(dirs, &config, manifest) else {
         return Ok(false);
     };
@@ -2058,7 +2048,7 @@ mod tests {
         crate::config::AssetSpec {
             name: "https://example.com/rag-index.bin".to_string(),
             sha256: HELLO_SHA.to_string(),
-            version: bootstrap::REQUIRED_RAG_INDEX_VERSION.to_string(),
+            version: "5".to_string(),
         }
     }
 
@@ -2077,7 +2067,7 @@ mod tests {
         crate::config::AssetSpec {
             name: "https://example.com/rag-index-new.bin".to_string(),
             sha256: sha256.to_string(),
-            version: bootstrap::REQUIRED_RAG_INDEX_VERSION.to_string(),
+            version: "5".to_string(),
         }
     }
 
@@ -2134,8 +2124,8 @@ mod tests {
                     ..republished(OTHER_SHA)
                 }
             )
-            .is_none(),
-            "a manifest of another generation is never adopted"
+            .is_some(),
+            "a new release with changed bytes must be adopted"
         );
         fs::remove_dir_all(base).ok();
     }
@@ -2326,7 +2316,7 @@ mod tests {
         fs::remove_dir_all(base).unwrap();
     }
     #[test]
-    fn cached_stale_rag_config_rolls_forward_to_current_readiness() {
+    fn verified_rag_cache_is_ready_regardless_of_release_number() {
         let base = unique_temp_dir("rag-rollover");
         let dirs = DataDirs::from_bases(&base.join("roaming"), &base.join("local"));
         dirs.ensure_dirs().unwrap();
@@ -2345,8 +2335,8 @@ mod tests {
 
         let stale = setup_status_payload(&dirs, Vec::new()).unwrap();
         assert!(
-            !stale.assets_ready,
-            "a cached stale pin must keep setup in the asset-refresh state"
+            stale.assets_ready,
+            "an older verified release must stay usable during discovery"
         );
 
         let current = Config {

@@ -36,12 +36,6 @@ pub mod process_tree;
 /// is downloaded to it after sha256 verification).
 pub const RAG_INDEX_FILENAME: &str = "rag-index.bin";
 
-/// The RAG release generation the runtime requires. The persisted binary layout remains
-/// v2 (`rag.rs::INDEX_VERSION`); release v5 carries the 2026-11-23 corpus refresh.
-/// Bumping this generation forces healthy v4 installations to fetch the v5 manifest and
-/// atomically replace their otherwise-valid old index.
-pub const REQUIRED_RAG_INDEX_VERSION: &str = "5";
-
 /// HF model id installed on first run when `config.json` carries none (feature 10).
 pub const DEFAULT_MODEL_NAME: &str = "BAAI/bge-m3";
 
@@ -55,21 +49,42 @@ pub(crate) fn lock_model_initialization() -> MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Published release manifest for the RAG index, uploaded next to `rag-index.bin`
-/// by `.github/workflows/build-rag-index.yml` (`{"rag_index":{url,sha256,version}}`).
-/// Fetched when `config.json` has no pinned spec yet (first run); the sha256 inside
-/// pins the asset bytes that `verify_and_place` enforces.
-///
-/// Resolved against the **dedicated RAG release tag** `rag-index-v<version>`, NOT
-/// `releases/latest`. The RAG index ships on its own tag, decoupled from the app-binary
-/// release (`v*` / the updater's `releases/latest`): `releases/latest` tracks the newest
-/// release overall, so once an app-binary release is published it shadows the RAG release
-/// and the manifest 404s. Pinning the URL to the required index version keeps the two
-/// distributions independent and the URL in lock-step with [`REQUIRED_RAG_INDEX_VERSION`].
-pub fn rag_manifest_url() -> String {
-    format!(
-        "https://github.com/raravel/eud-agent/releases/download/rag-index-v{REQUIRED_RAG_INDEX_VERSION}/rag-index.manifest.json"
-    )
+const RAG_RELEASES: &str = "https://api.github.com/repos/raravel/eud-agent/releases";
+
+#[derive(serde::Deserialize)]
+struct RagRelease {
+    tag_name: String,
+    draft: bool,
+    prerelease: bool,
+}
+
+fn latest_rag_version(releases: &[RagRelease]) -> Option<u64> {
+    releases
+        .iter()
+        .filter(|release| !release.draft && !release.prerelease)
+        .filter_map(|release| release.tag_name.strip_prefix("rag-index-v"))
+        .filter(|suffix| !suffix.starts_with('0') && suffix.bytes().all(|b| b.is_ascii_digit()))
+        .filter_map(|suffix| suffix.parse().ok())
+        .max()
+}
+
+async fn discover_rag_version(client: &reqwest::Client) -> anyhow::Result<u64> {
+    let mut latest = None;
+    for page in 1.. {
+        let bytes = client
+            .get(format!("{RAG_RELEASES}?per_page=100&page={page}"))
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?;
+        let releases: Vec<RagRelease> = serde_json::from_slice(&bytes)?;
+        latest = latest.max(latest_rag_version(&releases));
+        if releases.len() < 100 {
+            break;
+        }
+    }
+    latest.context("no published RAG index release found")
 }
 
 /// On-disk state of an asset relative to its expected [`AssetSpec`].
@@ -248,7 +263,12 @@ pub async fn ensure_rag_index(
             let _ = fs::remove_file(&tmp);
         })?;
 
-    verify_and_place(&tmp, &final_path, &spec.sha256)?;
+    verify_downloaded_tmp(&tmp, &final_path, &spec.sha256)?;
+    if let Err(error) = crate::rag::load_index(&tmp) {
+        let _ = fs::remove_file(&tmp);
+        bail!("invalid downloaded RAG index: {error}");
+    }
+    place_verified_tmp(&tmp, &final_path)?;
     emitter.emit("bootstrap", 100, "rag index installed");
     Ok(final_path)
 }
@@ -1860,14 +1880,11 @@ pub fn parse_release_manifest(bytes: &[u8]) -> anyhow::Result<AssetSpec> {
     if spec.url.trim().is_empty() || spec.sha256.trim().is_empty() {
         bail!("rag-index release manifest is missing url/sha256");
     }
-    // Only the required index format is adopted; an older (or unexpected) version would
-    // pin the loader to an index the runtime cannot read (v1 has no `tier_level`).
-    if spec.version != REQUIRED_RAG_INDEX_VERSION {
-        bail!(
-            "rag-index release manifest version {:?} is not the required {:?}",
-            spec.version,
-            REQUIRED_RAG_INDEX_VERSION
-        );
+    if spec.version.parse::<u64>().unwrap_or_default() == 0
+        || spec.sha256.len() != 64
+        || !spec.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        bail!("invalid rag-index release version or sha256");
     }
     Ok(AssetSpec {
         name: spec.url,
@@ -1876,14 +1893,16 @@ pub fn parse_release_manifest(bytes: &[u8]) -> anyhow::Result<AssetSpec> {
     })
 }
 
-/// Fetch + parse [`rag_manifest_url`]. NOT unit-tested (real HTTP); the parse logic
-/// is covered by the `parse_release_manifest` tests.
+/// Resolve the highest stable RAG release independently of the app updater.
 pub async fn fetch_release_manifest() -> anyhow::Result<AssetSpec> {
     let client = reqwest::Client::builder()
         .user_agent("eud-agent-bootstrap")
         .build()?;
+    let version = discover_rag_version(&client).await?;
+    let base =
+        format!("https://github.com/raravel/eud-agent/releases/download/rag-index-v{version}");
     let bytes = client
-        .get(rag_manifest_url())
+        .get(format!("{base}/rag-index.manifest.json"))
         .send()
         .await
         .context("GET rag-index release manifest failed")?
@@ -1892,15 +1911,19 @@ pub async fn fetch_release_manifest() -> anyhow::Result<AssetSpec> {
         .bytes()
         .await
         .context("rag-index release manifest read failed")?;
-    parse_release_manifest(&bytes)
+    let spec = parse_release_manifest(&bytes)?;
+    if spec.version != version.to_string() || spec.name != format!("{base}/rag-index.bin") {
+        bail!("rag-index manifest does not match release {version}");
+    }
+    Ok(spec)
 }
 
-pub const WHISPER_MODEL_FILENAME: &str = "ggml-large-v3-turbo-q5_0.bin";
-const WHISPER_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin";
-const WHISPER_SHA256: &str = "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2";
-const WHISPER_BYTES: u64 = 574_041_195;
+pub const WHISPER_MODEL_FILENAME: &str = "ggml-large-v3-turbo-q8_0.bin";
+const WHISPER_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q8_0.bin";
+const WHISPER_SHA256: &str = "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1";
+const WHISPER_BYTES: u64 = 874_188_075;
 
-// Only publish verified downloads. Avoid hashing 548 MiB on each setup status query.
+// Only publish verified downloads. Avoid hashing 834 MiB on each setup status query.
 fn whisper_ready(dirs: &DataDirs) -> bool {
     dirs.models_dir()
         .join(WHISPER_MODEL_FILENAME)
@@ -1944,9 +1967,6 @@ pub(crate) fn place_test_whisper(dirs: &DataDirs) {
 pub fn needs_bootstrap(dirs: &DataDirs, config: &crate::config::Config) -> bool {
     asset_status(&dirs.rag_dir(), RAG_INDEX_FILENAME, &config.rag_index).needs_download()
         || config.rag_index.sha256.is_empty()
-        // A stale-generation config re-downloads even when the asset is present and its
-        // sha256 matches — the runtime loader requires the v2 format (feature 17).
-        || config.rag_index.version != REQUIRED_RAG_INDEX_VERSION
         || config.model.name.is_empty()
         || (cfg!(windows) && !whisper_ready(dirs))
 }
@@ -2250,29 +2270,37 @@ mod manifest {
     }
 
     #[test]
-    fn rag_manifest_url_targets_dedicated_rag_tag() {
-        // The manifest must resolve against the RAG index's own `rag-index-v<version>`
-        // release tag, NOT `releases/latest` (which the app-binary release shadows -> 404).
-        let url = rag_manifest_url();
-        assert_eq!(
-            url,
-            format!(
-                "https://github.com/raravel/eud-agent/releases/download/rag-index-v{REQUIRED_RAG_INDEX_VERSION}/rag-index.manifest.json"
-            )
-        );
-        assert!(
-            !url.contains("releases/latest"),
-            "RAG manifest must not resolve via releases/latest (app-binary release shadows it)"
-        );
+    fn latest_rag_release_is_numeric_and_stable() {
+        let releases: Vec<RagRelease> = serde_json::from_str(
+            r#"[
+            {"tag_name":"rag-index-v10","draft":false,"prerelease":false},
+            {"tag_name":"rag-index-v9","draft":false,"prerelease":false},
+            {"tag_name":"rag-index-v11","draft":true,"prerelease":false},
+            {"tag_name":"rag-index-v12","draft":false,"prerelease":true},
+            {"tag_name":"rag-index-v13-rc","draft":false,"prerelease":false},
+            {"tag_name":"v99","draft":false,"prerelease":false}
+        ]"#,
+        )
+        .unwrap();
+        assert_eq!(latest_rag_version(&releases), Some(10));
+        assert_eq!(latest_rag_version(&releases[2..]), None);
+    }
+
+    #[tokio::test]
+    #[ignore = "contacts GitHub Releases"]
+    async fn discovers_live_rag_manifest() {
+        let spec = fetch_release_manifest().await.unwrap();
+        println!("Selected {}", spec.name);
+        assert_eq!(spec.sha256.len(), 64);
     }
 
     #[test]
     fn release_manifest_parses_into_asset_spec() {
         let json = br#"{
             "rag_index": {
-                "url": "https://github.com/raravel/eud-agent/releases/download/rag-index-v5/rag-index.bin",
+                "url": "https://github.com/raravel/eud-agent/releases/download/rag-index-v6/rag-index.bin",
                 "sha256": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
-                "version": "5"
+                "version": "6"
             }
         }"#;
 
@@ -2281,51 +2309,12 @@ mod manifest {
         // The manifest's `url` maps onto AssetSpec.name (the release asset URL).
         assert_eq!(
             spec.name,
-            "https://github.com/raravel/eud-agent/releases/download/rag-index-v5/rag-index.bin"
+            "https://github.com/raravel/eud-agent/releases/download/rag-index-v6/rag-index.bin"
         );
         assert_eq!(spec.sha256, HELLO_SHA);
-        assert_eq!(spec.version, REQUIRED_RAG_INDEX_VERSION);
+        assert_eq!(spec.version, "6");
     }
 
-    // ---- RAG release generation rollover ----
-    //
-    // Release v5 keeps the v2 binary layout and replaces its corpus. These tests pin the
-    // distribution contract: only a v5 manifest is adopted, a stale v4-pinned healthy
-    // asset must re-download, and a present v5 asset remains ready.
-
-    /// A config whose rag_index asset is Present on disk (sha256 matches) but pinned
-    /// to v4 must still report `needs_bootstrap == true` so the refreshed v5 corpus
-    /// replaces the otherwise-valid old index.
-    #[test]
-    fn needs_bootstrap_true_for_stale_v4_cached_config() {
-        let base = unique_temp_dir("needs-v4-stale");
-        let dirs = crate::config::DataDirs::from_bases(&base.join("roaming"), &base.join("local"));
-        dirs.ensure_dirs().unwrap();
-        // Place the asset so its sha256 matches the cached config -> AssetStatus::Present.
-        fs::write(dirs.rag_dir().join(RAG_INDEX_FILENAME), b"hello").unwrap();
-
-        let config = crate::config::Config {
-            model: AssetSpec {
-                name: DEFAULT_MODEL_NAME.to_string(),
-                ..Default::default()
-            },
-            rag_index: AssetSpec {
-                name: "https://example.com/rag.bin".to_string(),
-                sha256: HELLO_SHA.to_string(),
-                version: "4".to_string(),
-            },
-            ..Default::default()
-        };
-
-        assert!(
-            needs_bootstrap(&dirs, &config),
-            "a cached v4 config must re-download even when the asset is present + sha256 matches"
-        );
-        fs::remove_dir_all(&base).ok();
-    }
-
-    /// Everything present AND pinned to the required v5 version (model name set) ->
-    /// no bootstrap needed.
     #[tokio::test]
     #[ignore = "downloads the full Whisper Turbo model from Hugging Face"]
     async fn whisper_download_and_offline_reuse() {
@@ -2347,8 +2336,8 @@ mod manifest {
     }
 
     #[test]
-    fn needs_bootstrap_false_when_present_and_v5() {
-        let base = unique_temp_dir("needs-v5-ok");
+    fn needs_bootstrap_accepts_cached_release_offline() {
+        let base = unique_temp_dir("needs-cached");
         let dirs = crate::config::DataDirs::from_bases(&base.join("roaming"), &base.join("local"));
         dirs.ensure_dirs().unwrap();
         fs::write(dirs.rag_dir().join(RAG_INDEX_FILENAME), b"hello").unwrap();
@@ -2361,7 +2350,7 @@ mod manifest {
             rag_index: AssetSpec {
                 name: "https://example.com/rag.bin".to_string(),
                 sha256: HELLO_SHA.to_string(),
-                version: "5".to_string(),
+                version: "6".to_string(),
             },
             ..Default::default()
         };
@@ -2374,37 +2363,20 @@ mod manifest {
         }
         assert!(
             !needs_bootstrap(&dirs, &config),
-            "present asset pinned to v5 with a model name must not need bootstrap"
+            "a verified local index must work without release discovery"
         );
         fs::remove_dir_all(&base).ok();
     }
 
-    /// Only a v5 manifest is acceptable: a v4 manifest is rejected, while v5 is
-    /// adopted and its release generation flows into the AssetSpec.
-
     #[test]
-    fn release_manifest_requires_v5() {
-        let v4 = br#"{
-            "rag_index": {
-                "url": "https://x/y.bin",
-                "sha256": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
-                "version": "4"
-            }
-        }"#;
-        assert!(
-            parse_release_manifest(v4).is_err(),
-            "a v4 manifest must be rejected once v5 ships"
-        );
-
-        let v5 = br#"{
-            "rag_index": {
-                "url": "https://x/y.bin",
-                "sha256": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
-                "version": "5"
-            }
-        }"#;
-        let spec = parse_release_manifest(v5).expect("a v5 manifest must be accepted");
-        assert_eq!(spec.version, "5");
+    fn release_manifest_accepts_any_positive_generation() {
+        for version in ["5", "10", "999"] {
+            let manifest = serde_json::json!({
+                "rag_index": {"url": "https://x/y.bin", "sha256": HELLO_SHA, "version": version}
+            });
+            let spec = parse_release_manifest(manifest.to_string().as_bytes()).unwrap();
+            assert_eq!(spec.version, version);
+        }
     }
 
     #[test]
