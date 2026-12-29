@@ -42,7 +42,7 @@ impl Drop for CompilerLane {
     }
 }
 
-fn is_lookup(text: &str) -> bool {
+pub(super) fn is_lookup(text: &str) -> bool {
     let text = text.trim().trim_end_matches('?').trim().to_lowercase();
     matches!(
         text.as_str(),
@@ -165,6 +165,7 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
             && self.execution_mode == crate::autonomous::ExecutionMode::Interactive
             && self.shown_worker_reports.is_empty();
         let facts = TurnFacts {
+            pending_verification: self.build_check.pending.clone(),
             request_id: request_id.clone(),
             client_turn_id: client_turn_id.clone(),
             approved_plan_sha256: self.approved_plan_sha256.clone(),

@@ -615,6 +615,22 @@ describe("agentEvent streaming buffers (EUD-065 / features/06)", () => {
     expect(store.getState().turn.answerStarted).toBe(true);
   });
 
+  it("replaces provisional verification prose while retaining tool history", () => {
+    for (const streamed of [true, false]) {
+      const store = readyWithProject();
+      store.chatSent();
+      store.agentEvent("tool_call", "build_run", { callId: "build-1" });
+      store.agentEvent("delta", "카드 변경을 기다립니다.");
+      store.agentEvent("verification_restart", "");
+      expect(store.getState().turn.answer).toBe("");
+      if (streamed) store.agentEvent("delta", "검증 완료");
+      store.answerReceived("검증 완료");
+      const log = store.getState().log;
+      expect(log.filter((row) => row.kind === "agent").map((row) => row.text)).toEqual(["검증 완료"]);
+      expect(log.some((row) => row.tools?.some((tool) => tool.name === "build_run"))).toBe(true);
+    }
+  });
+
   it("records tool_call events as tool rows with the tool name", () => {
     const store = readyWithProject();
     store.chatSent();

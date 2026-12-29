@@ -757,6 +757,16 @@ export function createPanelStore(): PanelStore {
       // turn_done/item_started/item_completed/event) MUST NEVER reach the log —
       // they drive the Reasoning / Response / Tool surfaces, not a text line.
       switch (kind) {
+        case "verification_restart":
+          core.turn = {
+            ...core.turn,
+            answer: "",
+            answerStarted: false,
+            blocks: core.turn.blocks.filter((block) => block.type !== "text"),
+          };
+          nextTextBlockBreak = false;
+          turnTextArchived = false;
+          break;
         case "reasoning":
           core.turn = {
             ...core.turn,

@@ -70,6 +70,19 @@ pub struct CheckEvidence {
 }
 
 impl MapChecks {
+    pub(crate) fn failed_scenarios(&self) -> Vec<String> {
+        self.tests
+            .iter()
+            .filter(|(_, issue)| issue.blocks())
+            .map(|(path, _)| path.clone())
+            .collect()
+    }
+
+    pub(crate) fn verified(&self, pending: &crate::task_state::PendingVerification) -> bool {
+        (!pending.runtime || self.automatic_passed)
+            && pending.tests.iter().all(|path| self.passed.contains(path))
+    }
+
     pub(crate) fn evidence(&self) -> CheckEvidence {
         let issues = self
             .tests
@@ -283,6 +296,24 @@ mod tests {
 
     fn result(path: &str, outcome: &str) -> Value {
         json!({"path":path, "runtime":{"status":"ok"}, "result":outcome})
+    }
+
+    #[test]
+    fn pending_scenario_requires_a_pass_after_the_last_build() {
+        let mut checks = fixture();
+        let path = "tests/old.test.js";
+        checks.observe("after", &result(path, "failed"), Some("edited".into()));
+        let pending = crate::task_state::PendingVerification {
+            reason: "mixed".into(),
+            runtime: true,
+            tests: checks.failed_scenarios(),
+        };
+        checks.built(Some(&json!({"status":"ok"})));
+        assert!(!checks.verified(&pending));
+        checks.observe("after", &result(path, "passed"), Some("edited".into()));
+        assert!(checks.verified(&pending));
+        checks.built(Some(&json!({"status":"ok"})));
+        assert!(!checks.verified(&pending));
     }
 
     #[test]

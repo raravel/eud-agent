@@ -155,6 +155,7 @@ pub enum TransactionWaitError {
 
 #[derive(Clone)]
 pub struct ProjectWriteCoordinator {
+    verification: Arc<Mutex<Vec<std::sync::Weak<VerificationWindow>>>>,
     active: Arc<Mutex<HashMap<String, ActiveWrite>>>,
     transactions: Arc<Mutex<HashMap<String, Arc<TransactionLock>>>>,
     claims: Arc<Mutex<HashMap<String, PathClaim>>>,
@@ -166,9 +167,69 @@ pub struct ProjectWriteCoordinator {
     entered: Arc<Mutex<Vec<String>>>,
 }
 
+/// A turn retains successful writes even after a peer commits and releases its claims.
+/// Provisional claims alone are not evidence of a successful write.
+pub(crate) struct VerificationWindow {
+    scope: String,
+    paths: Mutex<BTreeMap<String, BTreeSet<String>>>,
+}
+
+impl VerificationWindow {
+    pub(crate) fn paths(&self) -> BTreeMap<String, BTreeSet<String>> {
+        self.paths.lock().clone()
+    }
+}
+
+impl ProjectWriteCoordinator {
+    pub(crate) fn watch_verification(&self, scope: String) -> Arc<VerificationWindow> {
+        let window = Arc::new(VerificationWindow {
+            scope,
+            paths: Default::default(),
+        });
+        let mut windows = self.verification.lock();
+        windows.retain(|w| w.strong_count() > 0);
+        for claim in self
+            .claims
+            .lock()
+            .values()
+            .filter(|claim| claim.project_id == window.scope)
+        {
+            let mut writes = window.paths.lock();
+            for path in &claim.written {
+                writes
+                    .entry(path.clone())
+                    .or_default()
+                    .insert(claim.session_id.clone());
+            }
+        }
+        windows.push(Arc::downgrade(&window));
+        window
+    }
+
+    pub(crate) fn note_written(&self, scope: &str, session: &str, request: &str, paths: &[String]) {
+        let windows = self.verification.lock();
+        if let Some(claim) = self.claims.lock().get_mut(request) {
+            claim
+                .written
+                .extend(paths.iter().filter_map(|p| normalize_claim_path(p)));
+        }
+        for window in windows
+            .iter()
+            .filter_map(|w| w.upgrade())
+            .filter(|w| w.scope == scope)
+        {
+            let mut writes = window.paths.lock();
+            for path in paths.iter().filter_map(|p| normalize_claim_path(p)) {
+                writes.entry(path).or_default().insert(session.to_owned());
+            }
+        }
+    }
+}
+
 /// The project files one in-flight request changed. A turn commit leaves
 /// another request's files to that request's own commit.
 struct PathClaim {
+    written: BTreeSet<String>,
     project_id: String,
     session_id: String,
     paths: BTreeSet<String>,
@@ -239,6 +300,7 @@ impl ProjectWriteCoordinator {
     pub fn new(activity: impl Fn(SessionActivityEvent) + Send + Sync + 'static) -> Self {
         Self {
             active: Arc::new(Mutex::new(HashMap::new())),
+            verification: Default::default(),
             transactions: Arc::new(Mutex::new(HashMap::new())),
             claims: Arc::new(Mutex::new(HashMap::new())),
             instruction_writes: Arc::new(Mutex::new(InstructionWrites::default())),
@@ -378,6 +440,7 @@ impl ProjectWriteCoordinator {
         let claim = claims
             .entry(request_id.to_string())
             .or_insert_with(|| PathClaim {
+                written: BTreeSet::new(),
                 project_id: project_id.to_string(),
                 session_id: session_id.to_string(),
                 paths: BTreeSet::new(),
@@ -395,6 +458,7 @@ impl ProjectWriteCoordinator {
         for path in paths {
             if let Some(path) = normalize_claim_path(path) {
                 claim.paths.remove(&path);
+                claim.written.remove(&path);
             }
         }
         if claim.paths.is_empty() {

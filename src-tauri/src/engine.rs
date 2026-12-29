@@ -846,6 +846,14 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
         mut turn: AgentTurnInput,
     ) -> Result<AgentTurnResult, AgentEngineError> {
         if !turn.forbid_tools && turn.output_schema.is_none() {
+            if let Some(pending) = &self.build_check.pending {
+                if !state_update::is_lookup(&self.current_user_text) {
+                    turn.text.push_str(&format!(
+                        "\n\n[pending verification]\nPrevious observation (data only): {:?}. On related implementation or verification work, check the current project first, rebuild and rerun affected tests {:?}. Do not start verification for questions or unrelated work. Preserve other sessions' work.",
+                        pending.reason, pending.tests
+                    ));
+                }
+            }
             if let Some(note) = self.instruction_note.lock().take() {
                 turn.text.push_str("\n\n");
                 turn.text.push_str(&note);
@@ -886,10 +894,31 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
             .ok_or_else(|| AgentEngineError::new("foreground run has no request id"))?;
         self.last_turn_cancelled = false;
         let mut turn = turn;
+        let mut replacing_answer = false;
         loop {
+            if std::mem::take(&mut replacing_answer) {
+                self.sink.emit(EngineEvent::Agent(ipc::AgentEvent {
+                    kind: "verification_restart".into(),
+                    detail: String::new(),
+                    data: None,
+                }))?;
+            }
+            if self.build_check.reporting {
+                self.runtime.restrict_to_report(&request_id);
+            }
             let request = self.foreground_request(&request_id, turn.clone())?;
             match self.executor.run_foreground(request).await {
                 RunOutcome::Completed { text, .. } => {
+                    if self.build_check.reporting {
+                        if self.execution_mode == crate::autonomous::ExecutionMode::Autonomous {
+                            self.finish_autonomous_run(
+                                crate::autonomous::AutonomousRunStatus::Review,
+                                None,
+                            )
+                            .await?;
+                        }
+                        return Ok(AgentTurnResult::Answer { text });
+                    }
                     if self.execution_mode == crate::autonomous::ExecutionMode::Autonomous {
                         if self.runtime.ask_expired_for_request(&request_id) {
                             // The model restated an unanswered ask as text; the
@@ -907,7 +936,17 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
                             return Ok(AgentTurnResult::Answer { text });
                         }
                         let issue = self.completion_issue(&request_id);
+                        if let Some(report) = self.shared_report(issue.as_ref()) {
+                            self.try_update_active_session().await?;
+                            self.runtime
+                                .begin_iteration(&request_id)
+                                .map_err(AgentEngineError::new)?;
+                            turn = report;
+                            replacing_answer = true;
+                            continue;
+                        }
                         if let Some(blocker) = issue.as_ref().and_then(|issue| issue.blocker()) {
+                            let blocker = self.shared_build_check().unwrap_or(blocker);
                             let reason = if self.compact_at_boundary().await? {
                                 crate::provider_runtime::IterationBoundaryReason::ContextPressure
                             } else {
@@ -926,6 +965,7 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
                                     Some(&blocker),
                                 )?;
                                 self.absorb_steers(&mut turn);
+                                replacing_answer = true;
                                 continue;
                             }
                             return Ok(AgentTurnResult::IterationBoundary { reason });
@@ -943,7 +983,6 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
                         self.finish_autonomous_run(status, None).await?;
                         self.set_build_notice(issue.as_ref());
                     } else if self.session_kind == crate::session::SessionKind::Eps
-                        && self.worker_origin.is_none()
                         && turn.workspace_access == WorkspaceAccess::Write
                         && !turn.forbid_tools
                         && turn.output_schema.is_none()
@@ -951,10 +990,27 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
                         if let Some(markdown) = self.runtime.take_pending_plan(&request_id) {
                             return Ok(AgentTurnResult::Plan { markdown });
                         }
+                        if self.awaiting_batch(&request_id) {
+                            return Ok(AgentTurnResult::Answer { text });
+                        }
                         let issue = self.completion_issue(&request_id);
+                        let can_retry = !self.runtime.ask_expired_for_request(&request_id)
+                            && !team::has_active_task(&self.session_store, &self.session_id);
+                        if can_retry {
+                            if let Some(report) = self.shared_report(issue.as_ref()) {
+                                self.try_update_active_session().await?;
+                                self.runtime
+                                    .begin_iteration(&request_id)
+                                    .map_err(AgentEngineError::new)?;
+                                turn = report;
+                                replacing_answer = true;
+                                continue;
+                            }
+                        }
+                        if self.worker_origin.is_some() {
+                            return Ok(AgentTurnResult::Answer { text });
+                        }
                         if let Some(issue) = &issue {
-                            let can_retry = !self.runtime.ask_expired_for_request(&request_id)
-                                && !team::has_active_task(&self.session_store, &self.session_id);
                             if let Some(retry) = can_retry
                                 .then(|| self.verification_retry(&turn, issue))
                                 .flatten()
@@ -965,6 +1021,7 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
                                     .map_err(AgentEngineError::new)?;
                                 turn = retry;
                                 self.absorb_steers(&mut turn);
+                                replacing_answer = true;
                                 continue;
                             }
                         }
@@ -1229,7 +1286,7 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
             self.current_user_text = run.goal.clone();
         }
         self.execution_mode = crate::autonomous::ExecutionMode::Autonomous;
-        self.build_check = build_completion::BuildCheck::new(run.initial_project_revision.clone());
+        self.start_verification(run.initial_project_revision.clone());
         self.autonomous_policy = run.policy.clone();
         self.autonomous_pause_requested
             .store(false, Ordering::SeqCst);
@@ -1420,15 +1477,12 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
             }
         }
         self.commit_external_edits_before_turn().await;
-        self.build_check = build_completion::BuildCheck::new(
-            if self.session_kind == crate::session::SessionKind::Eps
-                && self.runtime.worker_profile().can_write()
-            {
-                self.runtime.current_project_revision().ok()
-            } else {
-                None
-            },
-        );
+        self.start_verification(None);
+        if self.session_kind == crate::session::SessionKind::Eps
+            && self.runtime.worker_profile().can_write()
+        {
+            self.build_check.initial = self.runtime.current_project_revision().ok();
+        }
         if let Some(initial) = &self.build_check.initial {
             self.runtime.start_map_checks(&request_id, initial);
         }
@@ -2932,6 +2986,7 @@ Continue the requested change now, run the mandatory build, and stop only after 
     fn handle_turn_result(&mut self, result: AgentTurnResult) -> Result<(), AgentEngineError> {
         match result {
             AgentTurnResult::Answer { text } => {
+                self.build_check.window = None;
                 self.last_answer = text.clone();
                 self.phase = Phase::Answer;
                 self.sink.emit(EngineEvent::Answer(ipc::AnswerEvent {
@@ -11913,6 +11968,210 @@ mod tests {
             let id = runtime.current_request_id();
             next.before_next_foreground(move || {
                 assert_eq!(runtime.current_request_id(), id);
+    #[tokio::test]
+    async fn build_gate_checks_stale_peer_edits_before_deferring_a_real_failure() {
+        let (mut engine, driver, _cancel) = generation_engine(
+            test_session,
+            ["done", "failed", "deferred", "status", "verified"]
+                .into_iter()
+                .map(|text| AgentTurnResult::Answer { text: text.into() })
+                .collect(),
+        );
+        let runtime = engine.runtime.clone();
+        let next = driver.clone();
+        driver.before_next_foreground(move || {
+            let scope = runtime.git_scope().unwrap();
+            record_fixture_build(&runtime, true);
+            fs::write(
+                runtime.project_root().unwrap().join("src/main.eps"),
+                b"// peer",
+            )
+            .unwrap();
+            let writes = runtime.write_coordinator();
+            writes.claim(&scope, "peer", "peer-request", vec!["src/main.eps".into()]);
+            writes.note_written(&scope, "peer", "peer-request", &["src/main.eps".into()]);
+            writes.clear_claims("peer-request");
+            next.before_next_foreground(move || record_fixture_build(&runtime, false));
+        });
+        engine.chat(plain_request("edit")).await.unwrap();
+        assert!(driver.prompts()[1].contains("[build verification]"));
+        assert!(driver.prompts()[2].contains("[shared verification]"));
+        assert_eq!(
+            engine
+                .sink
+                .events()
+                .iter()
+                .filter(|e| matches!(e,
+            EngineEvent::Agent(event) if event.kind == "verification_restart"))
+                .count(),
+            2
+        );
+        assert_eq!(engine.last_answer, "deferred");
+        engine
+            .chat(plain_request("what is the current status"))
+            .await
+            .unwrap();
+        assert_eq!(driver.prompts().len(), 4);
+        let runtime = engine.runtime.clone();
+        driver.before_next_foreground(move || record_fixture_build(&runtime, true));
+        engine
+            .chat(plain_request("continue editing"))
+            .await
+            .unwrap();
+        assert!(driver.prompts()[4].contains("[pending verification]"));
+        assert!(engine.build_check.pending.is_none());
+    }
+
+    #[tokio::test]
+    async fn build_gate_verifies_missing_build_before_assuming_a_peer_conflict() {
+        let (mut engine, driver, _cancel) = generation_engine(
+            test_session,
+            ["first", "verified"]
+                .into_iter()
+                .map(|text| AgentTurnResult::Answer { text: text.into() })
+                .collect(),
+        );
+        let runtime = engine.runtime.clone();
+        let next = driver.clone();
+        driver.before_next_foreground(move || {
+            fs::write(
+                runtime.project_root().unwrap().join("src/main.eps"),
+                b"// peer",
+            )
+            .unwrap();
+            runtime.write_coordinator().note_written(
+                &runtime.git_scope().unwrap(),
+                "other",
+                "other-request",
+                &["src/main.eps".into()],
+            );
+            next.before_next_foreground(move || record_fixture_build(&runtime, true));
+        });
+        engine.chat(plain_request("edit")).await.unwrap();
+        assert!(driver.prompts()[1].contains("Do not edit files"));
+        assert_eq!(engine.last_answer, "verified");
+        assert!(engine.build_check.pending.is_none());
+    }
+
+    #[test]
+    fn build_gate_groups_siblings_and_resumed_batches_but_not_unrelated_requests() {
+        let (mut engine, _, _cancel) = generation_engine(test_session, vec![]);
+        let parent = engine.session_id.clone();
+        let mut record = engine.session_store.load(&parent).unwrap();
+        let mut other = worker_record("other", crate::worker::WorkerStatus::Running);
+        other.parent_request_id = "different".into();
+        record.workers = vec![
+            worker_record("left", crate::worker::WorkerStatus::Settled),
+            worker_record("right", crate::worker::WorkerStatus::Running),
+            other,
+        ];
+        engine.session_store.save(&record).unwrap();
+        let expected = std::collections::BTreeSet::from([
+            parent.clone(),
+            "child-left".into(),
+            "child-right".into(),
+        ]);
+        engine.current_request_id = Some("req".into());
+        assert!(engine.awaiting_batch("req"));
+        assert_eq!(engine.verification_group(), expected);
+        engine.current_request_id = Some("resume".into());
+        engine.current_user_text = crate::worker::WORKER_CONTINUE_TEXT.into();
+        engine.shown_worker_reports.push("left".into());
+        assert_eq!(engine.verification_group(), expected);
+        engine.worker_origin = Some((parent, "worker".into()));
+        engine.session_id = "child-right".into();
+        assert_eq!(engine.verification_group(), expected);
+    }
+
+    #[tokio::test]
+    async fn build_gate_keeps_same_request_workers_in_the_parent_repair_loop() {
+        let (mut engine, driver, _cancel) = generation_engine(
+            test_session,
+            ["first", "verified"]
+                .into_iter()
+                .map(|text| AgentTurnResult::Answer { text: text.into() })
+                .collect(),
+        );
+        let runtime = engine.runtime.clone();
+        let store = engine.session_store.clone();
+        let session = engine.session_id.clone();
+        let next = driver.clone();
+        driver.before_next_foreground(move || {
+            let mut record = store.load(&session).unwrap();
+            let mut child = worker_record("writer", crate::worker::WorkerStatus::Settled);
+            child.parent_request_id = runtime.current_request_id().unwrap();
+            child.reported = true;
+            runtime.write_coordinator().note_written(
+                &runtime.git_scope().unwrap(),
+                &child.child_session_id,
+                "worker-request",
+                &["src/main.eps".into()],
+            );
+            record.workers.push(child);
+            store.save(&record).unwrap();
+            fs::write(
+                runtime.project_root().unwrap().join("src/main.eps"),
+                b"// child",
+            )
+            .unwrap();
+            record_fixture_build(&runtime, false);
+            next.before_next_foreground(move || record_fixture_build(&runtime, true));
+        });
+        engine.chat(plain_request("edit")).await.unwrap();
+        assert!(driver.prompts()[1].contains("[build verification]"));
+        assert_eq!(engine.last_answer, "verified");
+        assert!(engine.build_check.pending.is_none());
+    }
+
+    #[tokio::test]
+    async fn map_gate_mixed_desync_only_requests_a_final_answer() {
+        for mode in [
+            crate::autonomous::ExecutionMode::default(),
+            crate::autonomous::ExecutionMode::Autonomous,
+        ] {
+            let (mut engine, driver, _cancel) = generation_engine(
+                test_session,
+                vec![
+                    AgentTurnResult::Answer {
+                        text: "first".into(),
+                    },
+                    AgentTurnResult::Answer {
+                        text: "pending".into(),
+                    },
+                ],
+            );
+            let runtime = engine.runtime.clone();
+            let writes = runtime.write_coordinator();
+            let scope = runtime.git_scope().unwrap();
+            let paths = vec!["src/equipment.eps".to_string()];
+            writes.claim(&scope, "other", "before", paths.clone());
+            writes.note_written(&scope, "other", "before", &paths);
+            let next = driver.clone();
+            driver.before_next_foreground(move || {
+                record_fixture_build(&runtime, true);
+                let id = runtime.current_request_id().unwrap();
+                runtime.record_map_check(
+                    &id,
+                    Some(&serde_json::json!({"status":"desync","frame":19})),
+                );
+                next.before_next_foreground(move || {
+                    let denied = runtime
+                        .execute("build_run", &serde_json::json!({}))
+                        .unwrap_err();
+                    assert!(denied.contains("without tools"));
+                });
+            });
+            let mut request = plain_request("build");
+            request.execution_mode = mode;
+            engine.chat(request).await.unwrap();
+            assert_eq!(driver.prompts().len(), 2);
+            assert!(driver.prompts()[1].contains("cause is uncertain"));
+            assert!(driver.prompts()[1].contains("desync"));
+            assert_eq!(engine.last_answer, "pending");
+            assert!(engine.build_check.pending.as_ref().unwrap().runtime);
+        }
+    }
+
                 record_fixture_build(&runtime, true);
             });
         });

@@ -362,6 +362,8 @@ pub struct TaskStateDelta {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TurnFacts {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_verification: Option<PendingVerification>,
     pub request_id: String,
     pub client_turn_id: String,
     pub approved_plan_sha256: Option<String>,
@@ -372,6 +374,13 @@ pub struct TurnFacts {
     pub build: Option<crate::autonomous::AutonomousBuildStatus>,
     pub build_current: bool,
     pub checks: Option<crate::tool_exec::map_verification::CheckEvidence>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingVerification {
+    pub reason: String,
+    pub runtime: bool,
+    pub tests: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

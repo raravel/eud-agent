@@ -286,6 +286,7 @@ impl ToolServices {
 
 #[derive(Debug, Clone)]
 struct SessionRequest {
+    report_only: bool,
     request_id: String,
     project_id: String,
     source_baseline_root: Option<PathBuf>,
@@ -3553,6 +3554,7 @@ impl SessionToolRuntime {
         // the cancel below finds it gone ([`Self::ask_wait`] checks again
         // after registering).
         *self.request.lock() = Some(SessionRequest {
+            report_only: false,
             request_id: request_id.to_owned(),
             project_id: project_id.to_owned(),
             sound_results: 0,
@@ -4278,6 +4280,10 @@ impl SessionToolRuntime {
     /// project-relative or absolute under the project root; anything else is
     /// not a project file and is ignored.
     fn claim_project_paths(&self, request_id: &str, paths: Vec<String>) {
+        self.track_project_paths(request_id, paths, true);
+    }
+
+    fn track_project_paths(&self, request_id: &str, paths: Vec<String>, written: bool) {
         if paths.is_empty() || self.current_request_id().as_deref() != Some(request_id) {
             return;
         }
@@ -4289,9 +4295,16 @@ impl SessionToolRuntime {
             .into_iter()
             .filter_map(|path| project_relative_path(root.as_deref(), &path))
             .collect::<Vec<_>>();
-        self.services
-            .writes
-            .claim(&scope, &self.session_id, request_id, relative);
+        let writes = &self.services.writes;
+        writes.claim(
+            &scope,
+            &self.session_id,
+            request_id,
+            relative.iter().cloned(),
+        );
+        if written {
+            writes.note_written(&scope, &self.session_id, request_id, &relative);
+        }
     }
 
     /// Before a writer runs, claim the files its arguments name, so no commit
@@ -4331,7 +4344,7 @@ impl SessionToolRuntime {
             }
             _ => return,
         };
-        self.claim_project_paths(request_id, paths);
+        self.track_project_paths(request_id, paths, false);
     }
 
     /// After a successful tool, claim the project files it changed: the
@@ -4412,6 +4425,12 @@ impl SessionToolRuntime {
         }
     }
 
+    pub(crate) fn restrict_to_report(&self, id: &str) {
+        if let Some(request) = self.request.lock().as_mut().filter(|r| r.request_id == id) {
+            request.report_only = true;
+        }
+    }
+
     pub fn execute(&self, tool: &str, args: &Value) -> Result<Value, String> {
         let request_id = self.current_request_id().ok_or_else(|| {
             "no agent request is open; tool calls are only valid during a turn".to_string()
@@ -4467,6 +4486,11 @@ impl SessionToolRuntime {
             .current_request_id()
             .filter(|request_id| request_id == expected_request_id && generation_matches)
             .ok_or_else(|| "stale provider run cannot execute tools".to_string())?;
+        if self.request.lock().as_ref().is_some_and(|r| r.report_only) {
+            return Err(
+                "Shared verification was deferred. Return the final answer without tools.".into(),
+            );
+        }
         let mut approved_instruction = None;
         if matches!(tool, tools::FS_WRITE_TOOL | tools::FS_EDIT_TOOL) {
             let target = self
@@ -12760,30 +12784,6 @@ mod tests {
     }
 
     #[test]
-    fn search_docs_without_jev_enabled_returns_the_unchanged_hybrid_result() {
-        let mut services = ToolServices::for_tests();
-        services.rag = Arc::new(Rag::new(
-            vec![crate::rag::IndexEntry {
-                id: 0x7,
-                vector: vec![0.0; crate::rag::EMBED_DIM],
-                tier_level: 3,
-                text: "chatEvent 사용법".to_string(),
-                source: "[원문](https://example.test/doc)".to_string(),
-            }],
-            None,
-        ));
-        assert!(!services.dirs.load_config().unwrap().jev.enabled);
-        let runtime = services.session("jev-disabled-session");
-        runtime
-            .begin_request("req-jev-disabled", "project")
-            .unwrap();
-
-        let result = runtime
-            .execute(tools::SEARCH_DOCS_TOOL, &json!({"query": "chatEvent"}))
-            .unwrap();
-        assert_eq!(result["count"], 1);
-        assert!(result.get("reranked").is_none());
-    #[test]
     #[ignore = "set RAG_RELEASE_INDEX to a local release artifact"]
     fn search_docs_opens_effects_and_lessons_from_the_installed_index() {
         let mut services = ToolServices::for_tests();
@@ -12810,6 +12810,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn search_docs_without_jev_enabled_returns_the_unchanged_hybrid_result() {
+        let mut services = ToolServices::for_tests();
+        services.rag = Arc::new(Rag::new(
+            vec![crate::rag::IndexEntry {
+                id: 0x7,
+                vector: vec![0.0; crate::rag::EMBED_DIM],
+                tier_level: 3,
+                text: "chatEvent 사용법".to_string(),
+                source: "[원문](https://example.test/doc)".to_string(),
+            }],
+            None,
+        ));
+        assert!(!services.dirs.load_config().unwrap().jev.enabled);
+        let runtime = services.session("jev-disabled-session");
+        runtime
+            .begin_request("req-jev-disabled", "project")
+            .unwrap();
+
+        let result = runtime
+            .execute(tools::SEARCH_DOCS_TOOL, &json!({"query": "chatEvent"}))
+            .unwrap();
+        assert_eq!(result["count"], 1);
+        assert!(result.get("reranked").is_none());
         assert!(result["hits"][0].get("rerankScore").is_none());
         assert_eq!(result["hits"][0]["match"], "lexical");
     }
