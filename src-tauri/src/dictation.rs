@@ -7,6 +7,90 @@ use tokio::{io::AsyncWriteExt, process::Command, sync::Semaphore};
 
 static INFERENCE: Semaphore = Semaphore::const_new(1);
 
+#[cfg(windows)]
+struct Detector {
+    model: ort::session::Session,
+    stream: String,
+    state: Vec<f32>,
+    context: [f32; 64],
+}
+
+#[cfg(windows)]
+impl Detector {
+    fn new() -> anyhow::Result<Self> {
+        let env = crate::ort_runtime::environment().map_err(anyhow::Error::msg)?;
+        let model = ort::session::Session::builder(&env)?
+            .with_intra_threads(1)
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .commit_from_memory(include_bytes!(concat!(env!("OUT_DIR"), "/silero.onnx")))?;
+        Ok(Self {
+            model,
+            stream: String::new(),
+            state: vec![0.; 256],
+            context: [0.; 64],
+        })
+    }
+
+    fn score(&mut self, stream: &str, pcm: &[u8]) -> anyhow::Result<f32> {
+        use ort::value::Tensor;
+        if self.stream != stream {
+            self.stream = stream.to_owned();
+            self.state.fill(0.);
+            self.context.fill(0.);
+        }
+        let mut score = 0f32;
+        for frame in pcm.chunks_exact(1024) {
+            let mut input = self.context.to_vec();
+            input.extend(
+                frame
+                    .chunks_exact(2)
+                    .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.),
+            );
+            self.context.copy_from_slice(&input[512..]);
+            let output = self.model.run(ort::inputs![
+                "input" => Tensor::from_array(([1usize, 576], input))?,
+                "state" => Tensor::from_array(([2usize, 1, 128], self.state.clone()))?,
+                "sr" => Tensor::from_array((Vec::<usize>::new(), vec![16000i64]))?,
+            ])?;
+            self.state
+                .copy_from_slice(output["stateN"].try_extract_tensor::<f32>()?.1);
+            score = score.max(output["output"].try_extract_tensor::<f32>()?.1[0]);
+        }
+        Ok(score)
+    }
+}
+
+#[tauri::command]
+pub async fn dictation_vad(request: Request<'_>) -> Result<f32, String> {
+    #[cfg(not(windows))]
+    return Err("unsupported".into());
+    #[cfg(windows)]
+    {
+        static DETECTOR: std::sync::Mutex<Option<Detector>> = std::sync::Mutex::new(None);
+        let InvokeBody::Raw(pcm) = request.body() else {
+            return Err("invalid PCM".into());
+        };
+        let id = request
+            .headers()
+            .get("x-stream")
+            .and_then(|s| s.to_str().ok())
+            .filter(|s| s.len() == 36)
+            .ok_or("invalid stream")?;
+        if pcm.len() != 2048 {
+            return Err("invalid frame".into());
+        }
+        let mut guard = DETECTOR.lock().map_err(|e| e.to_string())?;
+        if guard.is_none() {
+            *guard = Some(Detector::new().map_err(|e| e.to_string())?);
+        }
+        guard
+            .as_mut()
+            .unwrap()
+            .score(id, pcm)
+            .map_err(|e| e.to_string())
+    }
+}
+
 #[tauri::command]
 pub async fn transcribe_dictation(
     app: tauri::AppHandle,
@@ -33,9 +117,20 @@ pub async fn transcribe_dictation(
     let _permit = INFERENCE.try_acquire().map_err(|_| "busy")?;
     validate_pcm(pcm)?;
     let models = state.dirs().models_dir();
+    let context = request
+        .headers()
+        .get("x-context")
+        .and_then(|s| s.to_str().ok())
+        .unwrap_or("");
+    let context = percent_encoding::percent_decode_str(context).decode_utf8_lossy();
+    let context: String = context
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(120)
+        .collect();
     tokio::time::timeout(
         Duration::from_secs(180),
-        recognize(&dir, &models, language, pcm),
+        recognize(&dir, &models, language, pcm, &context),
     )
     .await
     .map_err(|_| "timeout")?
@@ -71,12 +166,15 @@ async fn recognize(
     models: &Path,
     language: &str,
     pcm: &[u8],
+    context: &str,
 ) -> std::io::Result<String> {
     let prompt = if language == "ko" {
         "스타크래프트 유닛과 트리거, 로케이션. EUD, epScript, eudplib, CreateUnit, SetDeaths, EUDVariable, CUnit, EPD."
     } else {
         "StarCraft units, triggers and locations. EUD, epScript, eudplib, CreateUnit, SetDeaths, EUDVariable, CUnit, EPD."
     };
+    let prompt = format!("{prompt} {context}");
+    let prompt = prompt.trim();
     let gpu_dir = dir.join("vulkan");
     let mut gpu = Command::new(gpu_dir.join("dictation-vulkan.exe"));
     gpu.current_dir(models).args([language, prompt]);
@@ -145,6 +243,15 @@ async fn run_engine(mut cmd: Command, audio: &[u8]) -> std::io::Result<String> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn silero_rejects_silence_and_resets_for_new_stream() {
+        let mut detector = super::Detector::new().unwrap();
+        let first = detector.score("one", &[0; 2048]).unwrap();
+        assert!(first < 0.35);
+        detector.score("one", &[42; 2048]).unwrap();
+        assert_eq!(first, detector.score("two", &[0; 2048]).unwrap());
+    }
     use super::*;
 
     #[cfg(windows)]

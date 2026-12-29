@@ -2,7 +2,7 @@ whisper.cpp v1.8.2 (https://github.com/ggml-org/whisper.cpp)
 Whisper.net.Runtime.Vulkan 1.9.6 (https://github.com/sandrohanea/whisper.net)
 whisper.cpp 96ec4d9823e9d0211944172da35f9f29134af990 (Vulkan)
 Whisper large-v3-turbo (https://github.com/openai/whisper)
-GGML Q5_0 conversion (https://huggingface.co/ggerganov/whisper.cpp)
+GGML Q8_0 conversion (https://huggingface.co/ggerganov/whisper.cpp)
 
 MIT License
 
@@ -10,6 +10,7 @@ Copyright (c) 2022 OpenAI
 Copyright (c) 2023-2024 The ggml authors
 Copyright (c) 2023-2026 The ggml authors
 Copyright (c) 2024 sandrohanea
+Copyright (c) 2020-present Silero Team (Silero VAD v6.2, https://github.com/snakers4/silero-vad)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

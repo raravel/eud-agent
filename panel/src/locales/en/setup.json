@@ -44,7 +44,7 @@
     "error": "Install error",
     "checking": "Checking for the latest euddraft release…",
     "downloading": "Downloading euddraft…",
-    "whisperDownload": "Downloading dictation model… (Whisper Turbo, 548 MB)",
+    "whisperDownload": "Downloading dictation model… (Whisper Turbo, 834 MB)",
     "whisperVerify": "Verifying Whisper Turbo model…",
     "extracting": "Extracting euddraft…",
     "ready": "euddraft installed. Saving settings…",

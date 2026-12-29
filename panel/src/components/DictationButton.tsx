@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { flushSync } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { Check, LoaderCircle, Mic, X } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
-import { available, preferences, record, shortcut, storageKey } from "@/lib/dictation";
+import { available, liveTranscript, preferences, record, shortcut, storageKey } from "@/lib/dictation";
 import { invoke } from "@/lib/transport";
 
 type Props = {
@@ -14,7 +14,8 @@ type Props = {
 };
 type Session = {
   controller: AbortController;
-  stop?: () => Uint8Array | null;
+  transcript: ReturnType<typeof liveTranscript>;
+  stop?: Awaited<ReturnType<typeof record>>;
   queued: boolean;
   key?: string;
 };
@@ -26,6 +27,7 @@ export function DictationButton({ input, change, disabled }: Props) {
   const [queued, setQueued] = useState(false);
   const [meter, setMeter] = useState({ seconds: 0, bars: [] as number[] });
   const [error, setError] = useState("");
+  const [preview, setPreview] = useState("");
   const current = useRef<Session | null>(null);
   const anchor = useRef<HTMLDivElement>(null);
 
@@ -33,6 +35,7 @@ export function DictationButton({ input, change, disabled }: Props) {
     current.current?.controller.abort();
     current.current = null;
     setPhase("idle");
+    setPreview("");
     setQueued(false);
     setError("");
   }
@@ -49,9 +52,7 @@ export function DictationButton({ input, change, disabled }: Props) {
     session.key = undefined;
     setPhase("processing");
     try {
-      const result = pcm ? (await invoke<string>("transcribe_dictation", pcm, {
-        headers: { "x-language": prefs.language },
-      })).trim() : "";
+      const result = await session.transcript.finish(await pcm);
       if (session !== current.current) return;
       const area = input.current;
       if (!area || !result) {
@@ -81,18 +82,29 @@ export function DictationButton({ input, change, disabled }: Props) {
 
   async function start(key?: string) {
     if (disabled || current.current) return;
-    const session: Session = { controller: new AbortController(), queued: false, key };
+    const controller = new AbortController();
+    const transcript = liveTranscript(
+      (pcm, context) => invoke<string>("transcribe_dictation", pcm, {
+        headers: { "x-language": prefs.language, ...(context && { "x-context": encodeURIComponent(context) }) },
+      }),
+      setPreview,
+      controller.signal,
+    );
+    const session: Session = { controller, transcript, queued: false, key };
     current.current = session;
     input.current?.focus();
     setError("");
     setMeter({ seconds: 0, bars: [] });
     setPhase("starting");
     try {
-      session.stop = await record((level, seconds) => {
+      session.stop = await record((level, seconds, pcm, voiced) => {
         if (current.current !== session) return;
+        transcript.update(pcm, voiced);
         setMeter(old => ({ seconds: Math.floor(seconds), bars: [...old.bars.slice(-23), level] }));
         if (seconds >= 120) void finish();
-      }, session.controller.signal);
+      }, session.controller.signal, () => {
+        if (current.current === session) void finish();
+      });
       if (current.current === session) setPhase("recording");
     } catch {
       if (current.current !== session) return;
@@ -170,37 +182,44 @@ export function DictationButton({ input, change, disabled }: Props) {
 
   if (!available()) return null;
   const label = t("settings.dictation.title");
+  const form = input.current?.form;
   return (
     <div ref={anchor} className="flex items-center gap-1">
-      {phase === "idle" ? (
-        <TooltipProvider>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button type="button" size="icon-sm" variant="ghost" aria-label={label}
-                disabled={disabled} onMouseDown={e => e.preventDefault()} onClick={() => void start()}>
-                <Mic className="size-4" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>{label} · {t("settings.dictation." + prefs.mode)} <kbd>{prefs.shortcut}</kbd></TooltipContent>
-          </Tooltip>
-        </TooltipProvider>
-      ) : (
-        <div className="flex items-center gap-2 rounded-full bg-muted px-1 text-xs">
-          <Button type="button" size="icon-sm" variant="ghost" aria-label={t("settings.dictation.cancel")} onClick={cancel}><X /></Button>
-          {phase === "recording" ? (
-            <>
-              <span className="flex h-6 w-24 items-center justify-end gap-0.5" aria-hidden>
-                {meter.bars.map((value, index) => <i key={index} className="w-0.5 rounded-full bg-destructive" style={{ height: 3 + 20 * value }} />)}
-              </span>
-              <span className="tabular-nums">{Math.floor(meter.seconds / 60)}:{String(meter.seconds % 60).padStart(2, "0")}</span>
-              <Button type="button" size="icon-sm" aria-label={t("settings.dictation.finish")} onClick={() => void finish()}><Check /></Button>
-            </>
-          ) : (
-            <span role="status" className="flex items-center gap-1 pr-2"><LoaderCircle className="size-4 animate-spin" />{t("settings.dictation." + (queued ? "queued" : phase))}</span>
+      <TooltipProvider>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button type="button" size="icon-sm" variant="ghost" aria-label={label}
+              disabled={disabled || phase === "processing"} aria-pressed={phase !== "idle"}
+              onMouseDown={e => e.preventDefault()} onClick={() => void (current.current ? finish() : start())}>
+              <Mic className={phase === "idle" ? "size-4" : "size-4 text-destructive"} />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>{label} · {t("settings.dictation." + prefs.mode)} <kbd>{prefs.shortcut}</kbd></TooltipContent>
+        </Tooltip>
+      </TooltipProvider>
+      {form && (phase !== "idle" || error) && createPortal(
+        <div className="absolute bottom-full left-1/2 z-50 mb-2 w-fit max-w-full -translate-x-1/2 rounded-2xl border bg-popover p-1.5 text-xs text-popover-foreground shadow-lg">
+          {error ? <span role="alert" className="block px-2 py-1 text-destructive">{t("settings.dictation." + error)}</span> : (
+            <div className="flex items-center justify-center gap-2">
+                <Button type="button" size="icon-sm" variant="ghost" aria-label={t("settings.dictation.cancel")} onClick={cancel}><X /></Button>
+                {phase === "recording" ? (
+                  <>
+                    <span className="flex h-6 w-24 items-center justify-center gap-0.5" aria-hidden>
+                      {meter.bars.map((value, index) => <i key={index} className="w-0.5 rounded-full bg-destructive" style={{ height: 3 + 20 * value }} />)}
+                    </span>
+                    <span className="tabular-nums">{Math.floor(meter.seconds / 60)}:{String(meter.seconds % 60).padStart(2, "0")}</span>
+                    <Button type="button" size="icon-sm" aria-label={t("settings.dictation.finish")} onClick={() => void finish()}><Check /></Button>
+                  </>
+                ) : (
+                  <span role="status" className="flex items-center gap-1 pr-2"><LoaderCircle className="size-4 animate-spin" />{t("settings.dictation." + (queued ? "queued" : phase))}</span>
+                )}
+            </div>
           )}
-        </div>
+          {preview && <div aria-live="polite" ref={node => { if (node) node.scrollTop = node.scrollHeight; }}
+            className="max-h-16 w-80 max-w-full overflow-y-auto break-words px-2 py-1 text-sm leading-5">{preview}</div>}
+        </div>,
+        form,
       )}
-      {error && <span role="alert" className="max-w-60 text-xs text-destructive">{t("settings.dictation." + error)}</span>}
     </div>
   );
 }

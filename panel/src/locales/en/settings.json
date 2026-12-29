@@ -1,6 +1,9 @@
 {
   "dictation": {
     "title": "Voice dictation",
+    "device": "Microphone input",
+    "defaultDevice": "System default microphone",
+    "unnamedDevice": "Microphone {{number}}",
     "mode": "Shortcut behavior",
     "toggle": "Press again to stop",
     "hold": "Hold to record",

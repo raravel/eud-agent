@@ -44,7 +44,7 @@
     "error": "설치 오류",
     "checking": "최신 euddraft 릴리스를 확인하는 중…",
     "downloading": "euddraft 다운로드 중…",
-    "whisperDownload": "받아쓰기 모델 다운로드 중… (Whisper Turbo, 548MB)",
+    "whisperDownload": "받아쓰기 모델 다운로드 중… (Whisper Turbo, 834MB)",
     "whisperVerify": "Whisper Turbo 모델 검증 중…",
     "extracting": "euddraft 압축 해제 중…",
     "ready": "euddraft 설치 완료, 설정 저장 중…",

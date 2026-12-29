@@ -48,7 +48,7 @@ pub fn unavailable_reason() -> Option<String> {
         .and_then(|loaded| loaded.as_ref().err().cloned())
 }
 
-fn environment() -> Loaded {
+pub(crate) fn environment() -> Loaded {
     RUNTIME.get_or_init(load).clone()
 }
 

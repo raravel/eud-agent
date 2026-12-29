@@ -21,7 +21,7 @@ describe("bootstrapView", () => {
   it("shows Whisper download progress and verification", () => {
     expect(bootstrapView(42, "downloading Whisper Turbo")).toEqual({
       pct: 42,
-      label: "받아쓰기 모델 다운로드 중… (Whisper Turbo, 548MB)",
+      label: "받아쓰기 모델 다운로드 중… (Whisper Turbo, 834MB)",
       phase: "downloading",
     });
     expect(bootstrapView(100, "verifying Whisper Turbo").phase).toBe("verifying");

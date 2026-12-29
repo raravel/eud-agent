@@ -30,6 +30,12 @@ pub fn stage(root: &Path) {
     let cache = root.join("../target/whisper");
     fs::create_dir_all(&out).unwrap();
     fs::create_dir_all(&cache).unwrap();
+    let vad = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("silero.onnx");
+    fetch(
+        &vad,
+        "https://raw.githubusercontent.com/snakers4/silero-vad/be95df9152c0d7618fa1edfeb296fc3dae32376f/src/silero_vad/data/silero_vad.onnx",
+        "1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3",
+    );
     let zip = cache.join("whisper-1.8.2.zip");
     fetch(
         &zip,

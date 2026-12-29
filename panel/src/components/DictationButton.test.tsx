@@ -24,7 +24,7 @@ afterEach(() => {
 
 function setup() {
   const send = vi.fn();
-  const stop = vi.fn(() => new Uint8Array([1, 2]));
+  const stop = vi.fn(async () => new Uint8Array([1, 2]));
   vi.spyOn(audio, "record").mockResolvedValue(stop);
   const invoke = vi.spyOn(transport, "invoke").mockResolvedValue("CreateUnit");
   render(<><Composer send={send} /><DictationSettings /></>);
@@ -35,6 +35,64 @@ function setup() {
 }
 
 const key = { key: "e", code: "KeyE", ctrlKey: true };
+
+it("previews above the form and only transcribes the remaining audio on stop", async () => {
+  const { input, invoke, stop, send } = setup();
+  const pcm = new Uint8Array(128000);
+  stop.mockResolvedValue(pcm);
+  invoke.mockResolvedValueOnce("첫 문장").mockResolvedValueOnce("마지막");
+  fireEvent.keyDown(input, key);
+  await screen.findByLabelText("녹음 완료");
+  const level = vi.mocked(audio.record).mock.calls[0][0];
+  act(() => level(0.5, 2.8, pcm.subarray(0, 89600), true));
+  await act(async () => level(0, 3.2, pcm.subarray(0, 102400), false));
+  const overlay = screen.getByText("첫 문장").parentElement!;
+  expect(overlay.parentElement).toBe(input.form);
+  expect(overlay).toHaveClass("absolute", "bottom-full");
+  expect(input.value).toBe("앞뒤");
+  act(() => level(0.4, 4, pcm, true));
+  fireEvent.keyDown(input, key);
+  await waitFor(() => expect(input.value).toBe("앞 첫 문장 마지막 뒤"));
+  expect(invoke.mock.calls.map(call => (call[1] as Uint8Array).length)).toEqual([102400, 25600]);
+  expect(invoke.mock.calls[1][2]?.headers).toMatchObject({ "x-context": encodeURIComponent("첫 문장") });
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("revises an uninterrupted phrase at the pause without duplicating its preview", async () => {
+  const recognize = vi.fn().mockResolvedValueOnce("트리").mockResolvedValueOnce("트리거를 만들어");
+  const stream = audio.liveTranscript(recognize, vi.fn(), new AbortController().signal);
+  const pcm = new Uint8Array(160000);
+  stream.update(pcm.subarray(0, 102400), true);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  stream.update(pcm.subarray(0, 144000), true);
+  stream.update(pcm, false);
+  expect(await stream.finish(pcm)).toBe("트리거를 만들어");
+  expect(recognize.mock.calls.map(([bytes]) => bytes.length)).toEqual([102400, 160000]);
+});
+
+it("waits for a pending phrase without retranscribing trailing silence", async () => {
+  const controller = new AbortController();
+  const recognize = vi.fn(async () => "EUD");
+  const stream = audio.liveTranscript(recognize, vi.fn(), controller.signal);
+  const pcm = new Uint8Array(128000);
+  stream.update(pcm.subarray(0, 48000), true);
+  stream.update(pcm.subarray(0, 64000), false);
+  stream.update(pcm, false);
+  expect(await stream.finish(pcm)).toBe("EUD");
+  expect(recognize).toHaveBeenCalledTimes(1);
+});
+
+it("discards late partials when recording is canceled", async () => {
+  const { input } = setup();
+  fireEvent.keyDown(input, key);
+  await screen.findByLabelText("녹음 완료");
+  await act(async () => {
+    vi.mocked(audio.record).mock.calls[0][0](0.4, 4, new Uint8Array(128000), true);
+    fireEvent.keyDown(input, { key: "Escape" });
+  });
+  expect(screen.queryByText("CreateUnit")).toBeNull();
+  expect(input.value).toBe("앞뒤");
+});
 
 it("toggles with Ctrl+E and inserts at the caret without sending", async () => {
   const { send, input, invoke } = setup();

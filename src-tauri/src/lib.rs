@@ -556,6 +556,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             dictation::transcribe_dictation,
+            dictation::dictation_vad,
             i18n::ui_language_get,
             i18n::ui_language_set,
             engine::session_model_settings,
@@ -584,8 +585,8 @@ pub fn run() {
             engine::engine_session_delete,
             mentions::mention_search,
             rag_panel::rag_search,
-            rag_panel::rag_article,
             rag_panel::rag_effects,
+            rag_panel::rag_article,
             dat_wiki::dat_wiki_schema,
             dat_wiki::dat_wiki_object,
             dat_wiki::dat_wiki_sheet,

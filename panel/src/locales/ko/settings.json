@@ -1,6 +1,9 @@
 {
   "dictation": {
     "title": "마이크 받아쓰기",
+    "device": "마이크 입력 장치",
+    "defaultDevice": "시스템 기본 마이크",
+    "unnamedDevice": "마이크 {{number}}",
     "mode": "단축키 동작",
     "toggle": "한 번 더 눌러 종료",
     "hold": "누르고 있는 동안 녹음",
