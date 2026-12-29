@@ -114,10 +114,10 @@ describe("MapPromptInput — AI Elements composer", () => {
     expect(group).toContainElement(send);
     expect(screen.queryByText("후보 요청")).not.toBeInTheDocument();
     expect(
-      screen.getByRole("combobox", { name: "세션 모델" }),
+      screen.getByRole("button", { name: "세션 모델" }),
     ).toHaveTextContent("GPT Default");
     expect(
-      screen.getByRole("combobox", { name: "추론 단계" }),
+      screen.getByRole("button", { name: "세션 모델" }),
     ).toHaveTextContent("보통");
 
     await user.hover(screen.getByRole("button", { name: /컨텍스트 .* 사용/ }));

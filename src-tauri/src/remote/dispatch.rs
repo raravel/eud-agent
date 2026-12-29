@@ -421,7 +421,10 @@ async fn run(app: &tauri::AppHandle, call: RemoteCall) -> Result<Value, String> 
                 reasoning,
             } = args(raw)?;
             own_session(&engine, attached, &session_id)?;
-            json(e::session_model_settings_save_inner(&engine, &session_id, model, reasoning).await)
+            json(
+                e::session_model_settings_save_inner(&engine, &session_id, model, reasoning, None)
+                    .await,
+            )
         }
         "mention_search" => {
             let MentionArgs { request } = args(raw)?;

@@ -36,6 +36,8 @@ import {
   attentionNotify,
   compactSession,
   isAgentTurnEndTransition,
+  providerCatalog,
+  providerStatusList,
   sessionModelSettingsGet,
   sessionModelSettingsSave,
   workspaceList,
@@ -601,6 +603,7 @@ export default function MapAgentApp() {
   const [modelSettings, setModelSettings] =
     useState<SessionModelSettings | null>(null);
   const [modelSettingsBusy, setModelSettingsBusy] = useState(false);
+  const [readyModels, setReadyModels] = useState<SessionModelSettings["models"]>([]);
   const [contextUsage, setContextUsage] = useState<ContextUsage | null>(null);
   const [view, setView] = useState<MapView>(persisted.view ?? "candidate");
   const [layers, setLayers] = useState<MapLayer[]>(persisted.layers ?? allLayers);
@@ -913,32 +916,42 @@ export default function MapAgentApp() {
       return;
     }
     setModelSettingsBusy(true);
+    void providerStatusList().then(async (statuses) => {
+      const catalogs = await Promise.all(statuses
+        .filter((status) => status.availability === "ready")
+        .map((status) => providerCatalog(status.provider).catch(() => [])));
+      if (sessionIdRef.current === target) setReadyModels(catalogs.flat());
+    }).catch(() => setReadyModels([]));
     try {
-      setModelSettings(await sessionModelSettingsGet(target));
+      const settings = await sessionModelSettingsGet(target);
+      if (sessionIdRef.current === target) setModelSettings(settings);
     } catch {
+      if (sessionIdRef.current !== target) return;
       setModelSettings(null);
       setError(i18n.t("map.app.modelListFailed"));
     } finally {
-      setModelSettingsBusy(false);
+      if (sessionIdRef.current === target) setModelSettingsBusy(false);
     }
   }, []);
 
   const handleModelSettingsChange = useCallback(
-    async (model: string, reasoning: ReasoningSelection | undefined) => {
+    async (model: string, reasoning: ReasoningSelection | undefined, provider?: SessionModelSettings["provider"]) => {
       const sessionId = sessionIdRef.current;
       if (!sessionId) return;
       setModelSettingsBusy(true);
       try {
-        setModelSettings(
-          await sessionModelSettingsSave(sessionId, model, reasoning),
-        );
+        const saved = await sessionModelSettingsSave(sessionId, model, reasoning, provider);
+        if (sessionIdRef.current === sessionId) {
+          if (modelSettings?.provider !== saved.provider) setContextUsage(null);
+          setModelSettings(saved);
+        }
       } catch {
         setError(i18n.t("map.app.modelSaveFailed"));
       } finally {
         setModelSettingsBusy(false);
       }
     },
-    [],
+    [modelSettings?.provider],
   );
 
   useEffect(() => {
@@ -3076,7 +3089,10 @@ export default function MapAgentApp() {
             stampPlacement !== null
           }
           contextUsage={contextUsage}
-          modelSettings={modelSettings}
+          modelSettings={modelSettings && {
+            ...modelSettings,
+            models: [...modelSettings.models, ...readyModels.filter((model) => model.provider !== modelSettings.provider)],
+          }}
           modelSettingsBusy={modelSettingsBusy}
           mentions={mentions}
           selectedMentionId={selectedMentionId}
@@ -3100,9 +3116,7 @@ export default function MapAgentApp() {
           onProjectFileSearch={projectFiles.search}
           onReadProjectFile={projectFiles.read}
           onDiscardAttachment={discardAttachment}
-          onModelSettingsChange={(model, reasoning) => {
-            void handleModelSettingsChange(model, reasoning);
-          }}
+          onModelSettingsChange={handleModelSettingsChange}
           onModelSettingsReload={() => void loadModelSettings()}
           onLocationMention={handleLocationMention}
           onRegionMention={addRegionMention}

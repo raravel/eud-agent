@@ -783,6 +783,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [phoneConnectOpen, setPhoneConnectOpen] = useState(false);
   // Category a task asked the settings dialog to open on; cleared on close so the
+  const [savingModel, setSavingModel] = useState(false);
   // gear button keeps the dialog's own last category.
   const [settingsCategory, setSettingsCategory] = useState<SettingsCategory>();
   useEffect(() => {
@@ -1121,9 +1122,10 @@ export default function App() {
 
   useEffect(() => {
     if (!selectedSlot?.persisted) {
-      setSessionModelSettings(null);
+      setProviderSettingsBusy(false);
       return;
     }
+    setSessionModelSettings(null);
     let active = true;
     setProviderSettingsBusy(true);
     void sessionModelSettingsGet(selectedSlot.id)
@@ -1142,18 +1144,19 @@ export default function App() {
   }, [selectedSlot?.id, selectedSlot?.persisted]);
 
   const handleSessionModelChange = useCallback(
-    async (model: string, reasoning: ReasoningSelection | undefined) => {
-      setProviderSettingsBusy(true);
+    async (model: string, reasoning: ReasoningSelection | undefined, provider?: ProviderId) => {
+      if (!provider) return;
+      setSavingModel(true);
       try {
         if (selectedSlot?.persisted) {
-          setSessionModelSettings(
-            await sessionModelSettingsSave(selectedSlot.id, model, reasoning),
-          );
+          const saved = await sessionModelSettingsSave(selectedSlot.id, model, reasoning, provider);
+          if (selectedSlot.meta.provider !== saved.provider) {
+            selectedSlot.store.contextUsageReceived(null);
+          }
+          selectedSlot.meta = { ...selectedSlot.meta, provider: saved.provider, model: saved.selectedModel };
+          bumpSessions();
+          if (selectedSessionIdRef.current === selectedSlot.id) setSessionModelSettings(saved);
         } else {
-          const provider = providerStatuses.find(
-            (status) => status.selectedAsDefault,
-          )?.provider;
-          if (!provider) return;
           const view = await providerDefaultsSave(
             provider,
             model,
@@ -1165,6 +1168,14 @@ export default function App() {
             ...current,
             [provider]: model,
           }));
+          setProviderStatuses((current) => current.map((status) => ({
+            ...status,
+            selectedAsDefault: status.provider === provider,
+          })));
+          if (selectedSlot && !selectedSlot.persisted) {
+            selectedSlot.meta = { ...selectedSlot.meta, provider, model };
+            bumpSessions();
+          }
           setProviderSelectedReasoning((current) => ({
             ...current,
             [provider]: reasoning,
@@ -1173,10 +1184,10 @@ export default function App() {
       } catch {
         toast.error(i18n.t("app.settings.modelSaveFailed"));
       } finally {
-        setProviderSettingsBusy(false);
+        setSavingModel(false);
       }
     },
-    [applyProviderCatalog, providerStatuses, selectedSlot],
+    [applyProviderCatalog, bumpSessions, selectedSlot],
   );
 
   const loadAppSettings = useCallback(async () => {
@@ -4032,7 +4043,7 @@ export default function App() {
     ? providerSelectedModels[defaultProvider] ??
       draftModels.find((model) => model.isDefault)?.model
     : undefined;
-  const promptModelSettings: SessionModelSettings | null =
+  const boundSettings: SessionModelSettings | null =
     selectedSlot?.persisted
       ? sessionModelSettings
       : defaultProvider && draftSelectedModel
@@ -4055,6 +4066,22 @@ export default function App() {
     !planTabHidden.has(selectedSessionId);
   const planRevision = state.plan?.revision;
   const documentTabs = useMemo<DocumentTab[]>(
+  const availableModels = providerStatuses.flatMap((status) =>
+    status.availability === "ready" ? providerModels[status.provider] ?? [] : [],
+  );
+  const promptModelSettings = boundSettings || availableModels.length
+    ? {
+        ...boundSettings,
+        provider: boundSettings?.provider ?? selectedSlot?.meta.provider ?? defaultProvider ?? availableModels[0].provider,
+        selectedModel: boundSettings?.selectedModel ?? selectedSlot?.meta.model ?? "",
+        models: [
+          ...(boundSettings?.models ?? []).filter((model) =>
+            !providerStatuses.some((status) => status.provider === model.provider && status.availability !== "ready"),
+          ),
+          ...availableModels.filter((model) => model.provider !== boundSettings?.provider),
+        ],
+      }
+    : null;
     () => [
       { id: "chat", label: i18n.t("app.tabs.chat") },
       ...openDocumentTabs.map((path) => ({
@@ -4381,7 +4408,7 @@ export default function App() {
               pendingSteers={state.pendingSteers}
               ragLoading={state.rag === "loading"}
               onSuggestion={handleSuggestion}
-              suggestionsEnabled={state.canSend && !messageActionBusy}
+              suggestionsEnabled={state.canSend && !messageActionBusy && !savingModel}
             />
           )}
         </WorkspacePathProvider>
@@ -4618,7 +4645,7 @@ export default function App() {
         onClose={() => handlePaneClose(node.id)}
         onCancel={() => void cancelSession(slot)}
         onSuggestion={handleSuggestion}
-        suggestionsEnabled={state.canSend && !messageActionBusy}
+        suggestionsEnabled={state.canSend && !messageActionBusy && !savingModel}
         onEditMessage={handleEditMessage}
         editDisabled={
           messageActionBusy ||
@@ -4734,7 +4761,7 @@ export default function App() {
           providerErrors={providerErrors}
           providerBusy={providerBusy}
           loginPending={providerLoginPending}
-          busy={appSettingsBusy || providerSettingsBusy}
+          busy={appSettingsBusy || providerSettingsBusy || savingModel}
           projectBusy={projectSetupAction}
           euddraft={euddraftSettings}
           euddraftBusy={euddraftSettingsBusy}
@@ -4841,7 +4868,8 @@ export default function App() {
           draft={editDraft}
           actionBusy={messageActionBusy}
           modelSettings={promptModelSettings}
-          modelSettingsBusy={!projectPollEnabled || providerSettingsBusy}
+          modelSettingsBusy={!projectPollEnabled || providerSettingsBusy || savingModel}
+          savingModel={savingModel}
           onModelSettingsChange={handleSessionModelChange}
           skills={skills}
           skillsAvailable={

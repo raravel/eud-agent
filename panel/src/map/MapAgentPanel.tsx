@@ -78,6 +78,7 @@ export interface MapAgentPanelProps {
   onModelSettingsChange?(
     model: string,
     reasoning: ReasoningSelection | undefined,
+    provider?: SessionModelSettings["provider"],
   ): void;
   onModelSettingsReload?(): void;
   onLocationMention?(location: MapLocation): void;
@@ -221,7 +222,7 @@ export function MapAgentPanel({
         </Alert>
       )}
 
-      <div className="max-h-[42%] space-y-2 overflow-y-auto border-t border-border p-3">
+      <div className="mx-auto max-h-[42%] w-full max-w-[824px] space-y-2 overflow-y-auto px-3 py-2">
         <MentionTray
           chips={mentions}
           selectedId={selectedMentionId}

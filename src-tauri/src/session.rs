@@ -1264,18 +1264,39 @@ impl SessionStore {
         provider: crate::provider::ProviderId,
         model: String,
         reasoning: Option<crate::provider::ReasoningSelection>,
+        base_url: Option<String>,
     ) -> anyhow::Result<SessionRecord> {
         let _guard = self.lock()?;
         let mut record = self.load_unlocked(id)?;
         if provider != record.provider_binding.provider {
-            anyhow::bail!("session provider is immutable");
+            if !record.pending_request_ids.is_empty()
+                || record
+                    .autonomous_run
+                    .as_ref()
+                    .is_some_and(|run| !run.status.is_terminal())
+            {
+                anyhow::bail!("provider_busy");
+            }
+            // Preserve the durable transcript and task state, never a foreign continuation.
+            record.provider_binding = crate::provider::ProviderBinding::new_with_base_url(
+                provider, model, reasoning, base_url,
+            )
+            .map_err(anyhow::Error::msg)?;
+            record.meta.provider = provider;
+            record.context_usage = None;
+            record.context_state = crate::context_state::SessionContextState {
+                instruction_epoch: record.context_state.instruction_epoch.saturating_add(1),
+                delivered: crate::context_state::ModelContextCursor {
+                    provider,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+        } else {
+            record.provider_binding.model = model;
+            record.provider_binding.reasoning = reasoning;
         }
-        if model.trim().is_empty() {
-            anyhow::bail!("session model is empty");
-        }
-        record.meta.model = model.clone();
-        record.provider_binding.model = model;
-        record.provider_binding.reasoning = reasoning;
+        record.meta.model = record.provider_binding.model.clone();
         record
             .provider_binding
             .validate()
@@ -2567,6 +2588,44 @@ mod tests {
     }
 
     #[test]
+    fn model_switch_preserves_history_and_resets_only_foreign_threads() {
+        use crate::provider::{ProviderConversationState, ProviderId};
+        let (base, store) = store("model-switch");
+        let id = new_session_id();
+        let mut record = sample_record(&id, "switch");
+        record.pending_request_ids.clear();
+        store.save(&record).unwrap();
+        let same = store
+            .update_model_settings(&id, ProviderId::Codex, "gpt-fast".into(), None, None)
+            .unwrap();
+        assert_eq!(
+            same.provider_binding.conversation,
+            record.provider_binding.conversation
+        );
+        assert!(store
+            .update_model_settings(&id, ProviderId::Ollama, "local".into(), None, None)
+            .is_err());
+        assert_eq!(store.load(&id).unwrap().meta.provider, ProviderId::Codex);
+        store
+            .update_model_settings(&id, ProviderId::ClaudeCode, "opus".into(), None, None)
+            .unwrap();
+        let saved = store.load(&id).unwrap();
+        assert_eq!(saved.meta.provider, ProviderId::ClaudeCode);
+        assert_eq!(saved.meta.model, "opus");
+        assert_eq!(saved.panel_log, record.panel_log);
+        assert_eq!(
+            saved.provider_binding.conversation,
+            ProviderConversationState::empty(ProviderId::ClaudeCode)
+        );
+        assert!(saved.context_state.instruction_epoch > record.context_state.instruction_epoch);
+        assert_eq!(
+            saved.context_state.delivered.provider,
+            ProviderId::ClaudeCode
+        );
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
     fn save_list_load_rename_delete_round_trip() {
         let (base, store) = store("round-trip");
 
@@ -2641,6 +2700,31 @@ mod tests {
     }
 
     #[test]
+    fn claude_context_accumulates_turns_but_replaces_current_usage() {
+        let (base, store) = store("claude-context");
+        let mut record = sample_record(&new_session_id(), "Claude");
+        record.meta.provider = crate::provider::ProviderId::ClaudeCode;
+        record.meta.model = "claude-sonnet-4-6".into();
+        record.provider_binding = crate::provider::ProviderBinding::new(
+            record.meta.provider,
+            record.meta.model.clone(),
+            None,
+        )
+        .unwrap();
+        store.save(&record).unwrap();
+        let id = &record.meta.id;
+        store.update_context_usage(id, sample_usage()).unwrap();
+        let mut next = sample_usage();
+        next.last.total_tokens = 5;
+        store.update_context_usage(id, next.clone()).unwrap();
+        let saved = store.load(id).unwrap().context_usage.unwrap();
+        assert_eq!(saved.last, next.last);
+        assert_eq!(saved.total.total_tokens, 116);
+        assert_eq!(saved.total.cache_write_input_tokens, 2);
+        fs::remove_dir_all(base).ok();
+    }
+
+    #[test]
     fn context_usage_update_preserves_the_panel_log() {
         let (base, store) = store("context-usage");
         let record = sample_record(&new_session_id(), "토큰 사용량");
@@ -2699,31 +2783,6 @@ mod tests {
             "panelLog": null
         });
         fs::write(store.record_path(&id), serde_json::to_vec(&legacy).unwrap()).unwrap();
-    #[test]
-    fn claude_context_accumulates_turns_but_replaces_current_usage() {
-        let (base, store) = store("claude-context");
-        let mut record = sample_record(&new_session_id(), "Claude");
-        record.meta.provider = crate::provider::ProviderId::ClaudeCode;
-        record.meta.model = "claude-sonnet-4-6".into();
-        record.provider_binding = crate::provider::ProviderBinding::new(
-            record.meta.provider,
-            record.meta.model.clone(),
-            None,
-        )
-        .unwrap();
-        store.save(&record).unwrap();
-        let id = &record.meta.id;
-        store.update_context_usage(id, sample_usage()).unwrap();
-        let mut next = sample_usage();
-        next.last.total_tokens = 5;
-        store.update_context_usage(id, next.clone()).unwrap();
-        let saved = store.load(id).unwrap().context_usage.unwrap();
-        assert_eq!(saved.last, next.last);
-        assert_eq!(saved.total.total_tokens, 116);
-        assert_eq!(saved.total.cache_write_input_tokens, 2);
-        fs::remove_dir_all(base).ok();
-    }
-
 
         let loaded = store.load(&id).unwrap();
         assert_eq!(loaded.meta.last_conversation_at, 1_718_009_999_000);

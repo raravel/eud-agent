@@ -886,7 +886,7 @@ impl ProviderService {
         self.settings_view(provider).await
     }
 
-    async fn status_for(&self, provider: ProviderId) -> Result<ProviderStatus, String> {
+    pub(crate) async fn status_for(&self, provider: ProviderId) -> Result<ProviderStatus, String> {
         self.status_list()
             .await?
             .into_iter()

@@ -1385,10 +1385,12 @@ describe("provider model settings commands", () => {
         "session-1",
         "gpt-5.5-codex",
         { level: "high" },
+        "codex",
         invoke,
       ),
     ).resolves.toEqual(sessionResponse);
     expect(invoke).toHaveBeenCalledWith("session_model_settings_save", {
+      provider: "codex",
       sessionId: "session-1",
       model: "gpt-5.5-codex",
       reasoning: { level: "high" },

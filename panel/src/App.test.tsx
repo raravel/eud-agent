@@ -916,6 +916,40 @@ afterEach(() => {
 });
 
 describe("App concurrent sessions", () => {
+  it("switches a saved conversation to another ready provider and its supported reasoning", async () => {
+    const baseInvoke = tauri.invoke.getMockImplementation();
+    const status = { ...providerStatuses[1], availability: "ready" };
+    const opus = {
+      ...providerModel, provider: status.provider, model: "opus", displayName: "Claude Opus",
+      capabilities: { ...providerModel.capabilities, reasoningLevels: ["low", "high"] },
+    };
+    tauri.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "provider_status_list") {
+        return providerStatuses.map((item) => item.provider === status.provider ? status : item);
+      }
+      if (command === "provider_settings" && args?.provider === status.provider) {
+        return { provider: status.provider, status, models: [opus], selectedModel: "opus", hasApiKey: false };
+      }
+      if (command === "session_model_settings_save") {
+        return { provider: args?.provider, models: [opus], selectedModel: args?.model, selectedReasoning: args?.reasoning };
+      }
+      return baseInvoke?.(command, args);
+    });
+    render(<App />);
+    await screen.findByRole("button", { name: "Session A, 유휴" });
+    const trigger = await screen.findByRole("button", { name: "세션 모델" });
+    await waitFor(() => expect(trigger).toBeEnabled());
+    fireEvent.click(trigger);
+    expect(screen.queryByText("Antigravity")).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: /Claude Opus/ }));
+    await waitFor(() => expect(trigger).toHaveTextContent(/Claude Opus\s*· 낮음/));
+    fireEvent.click(screen.getByRole("button", { name: "높음" }));
+    await waitFor(() => expect(trigger).toHaveTextContent(/Claude Opus\s*· 높음/));
+    expect(tauri.invoke).toHaveBeenCalledWith("session_model_settings_save", {
+      sessionId: "session-a", provider: "claude-code", model: "opus", reasoning: { level: "high" },
+    });
+  });
+
   it("invokes session B before session A's unresolved chat completes", async () => {
     render(<App />);
     await waitFor(() =>
@@ -1119,7 +1153,7 @@ describe("App concurrent sessions", () => {
 
   it("keeps the interview and skills off while a turn runs", async () => {
     await startLongTurn();
-    expect(screen.getByRole("button", { name: "인터뷰" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "인터뷰" })).toBeNull();
     expect(screen.getByRole("button", { name: "스킬 선택" })).toBeDisabled();
   });
 

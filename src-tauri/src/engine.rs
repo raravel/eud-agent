@@ -5901,42 +5901,54 @@ impl SessionEngineManager {
         session_id: &str,
         model: String,
         reasoning: Option<crate::provider::ReasoningSelection>,
+        provider: Option<crate::provider::ProviderId>,
     ) -> Result<crate::provider::SessionModelSettings, AgentEngineError> {
         let record = self
             .inner
             .sessions
             .load(session_id)
             .map_err(|error| AgentEngineError::new(error.to_string()))?;
-        if let Some(worker) = self.registered_worker(session_id).await {
-            let engine = worker
-                .engine
-                .try_lock()
-                .map_err(|_| AgentEngineError::new("provider_busy"))?;
-            if engine.phase != Phase::Idle || worker.runtime.pending_ask().is_some() {
-                return Err(AgentEngineError::new("provider_busy"));
+        let provider = provider.unwrap_or(record.provider_binding.provider);
+        let mut base_url = None;
+        if provider != record.provider_binding.provider {
+            let status = self
+                .inner
+                .provider_service
+                .status_for(provider)
+                .await
+                .map_err(AgentEngineError::new)?;
+            if !status.availability.is_ready() {
+                return Err(AgentEngineError::new("provider_model_unavailable"));
+            }
+            if provider == crate::provider::ProviderId::Ollama {
+                let config = self
+                    .inner
+                    .dirs
+                    .load_config()
+                    .map_err(|error| AgentEngineError::new(error.to_string()))?;
+                base_url = Some(config.providers.ollama.base_url);
             }
         }
-        let model = if record.provider_binding.provider == crate::provider::ProviderId::Ollama {
+        let model = if provider == crate::provider::ProviderId::Ollama {
             crate::ollama::validate_model(&model)
                 .map_err(AgentEngineError::new)?
                 .to_string()
         } else {
             model
         };
-        let (models, catalog_error) =
-            if record.provider_binding.provider == crate::provider::ProviderId::Ollama {
-                (
-                    vec![crate::ollama::provider_model(&model, Some(&model))
-                        .map_err(AgentEngineError::new)?],
-                    None,
-                )
-            } else {
-                self.inner
-                    .provider_service
-                    .catalog_with_status(record.provider_binding.provider)
-                    .await
-                    .map_err(AgentEngineError::new)?
-            };
+        let (models, catalog_error) = if provider == crate::provider::ProviderId::Ollama {
+            (
+                vec![crate::ollama::provider_model(&model, Some(&model))
+                    .map_err(AgentEngineError::new)?],
+                None,
+            )
+        } else {
+            self.inner
+                .provider_service
+                .catalog_with_status(provider)
+                .await
+                .map_err(AgentEngineError::new)?
+        };
         let selected = models
             .iter()
             .find(|candidate| candidate.model == model)
@@ -5951,15 +5963,23 @@ impl SessionEngineManager {
                 return Err(AgentEngineError::new("provider_capability_unsupported"));
             }
         }
+        let worker = self.registered_worker(session_id).await;
+        let _guard = if let Some(worker) = &worker {
+            let engine = worker
+                .engine
+                .try_lock()
+                .map_err(|_| AgentEngineError::new("provider_busy"))?;
+            if engine.phase != Phase::Idle || worker.runtime.pending_ask().is_some() {
+                return Err(AgentEngineError::new("provider_busy"));
+            }
+            Some(engine)
+        } else {
+            None
+        };
         let record = self
             .inner
             .sessions
-            .update_model_settings(
-                session_id,
-                record.provider_binding.provider,
-                model,
-                reasoning,
-            )
+            .update_model_settings(session_id, provider, model, reasoning, base_url)
             .map_err(|error| AgentEngineError::new(error.to_string()))?;
         self.unregister_worker(session_id).await;
         Ok(crate::provider::SessionModelSettings {
@@ -6000,9 +6020,10 @@ pub(crate) async fn session_model_settings_save_inner(
     session_id: &str,
     model: String,
     reasoning: Option<crate::provider::ReasoningSelection>,
+    provider: Option<crate::provider::ProviderId>,
 ) -> Result<crate::provider::SessionModelSettings, String> {
     state
-        .session_model_settings_save(session_id, model, reasoning)
+        .session_model_settings_save(session_id, model, reasoning, provider)
         .await
         .map_err(|error| error.message)
 }
@@ -6013,8 +6034,9 @@ pub(crate) async fn session_model_settings_save(
     session_id: String,
     model: String,
     reasoning: Option<crate::provider::ReasoningSelection>,
+    provider: Option<crate::provider::ProviderId>,
 ) -> Result<crate::provider::SessionModelSettings, String> {
-    session_model_settings_save_inner(&state, &session_id, model, reasoning).await
+    session_model_settings_save_inner(&state, &session_id, model, reasoning, provider).await
 }
 
 /// The arguments of the `chat` command, named as the panel sends them.
@@ -11947,28 +11969,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn build_gate_recovers_a_failed_build_on_the_same_request() {
-        let (mut engine, driver, _cancel) = generation_engine(
-            test_session,
-            vec![
-                AgentTurnResult::Answer {
-                    text: "first".into(),
-                },
-                AgentTurnResult::Answer {
-                    text: "verified".into(),
-                },
-            ],
-        );
-        let runtime = engine.runtime.clone();
-        let next = driver.clone();
-        driver.before_next_foreground(move || {
-            let root = runtime.project_root().unwrap();
-            fs::write(root.join("src/main.eps"), b"// edit").unwrap();
-            record_fixture_build(&runtime, false);
-            let id = runtime.current_request_id();
-            next.before_next_foreground(move || {
-                assert_eq!(runtime.current_request_id(), id);
-    #[tokio::test]
     async fn build_gate_checks_stale_peer_edits_before_deferring_a_real_failure() {
         let (mut engine, driver, _cancel) = generation_engine(
             test_session,
@@ -12172,6 +12172,28 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn build_gate_recovers_a_failed_build_on_the_same_request() {
+        let (mut engine, driver, _cancel) = generation_engine(
+            test_session,
+            vec![
+                AgentTurnResult::Answer {
+                    text: "first".into(),
+                },
+                AgentTurnResult::Answer {
+                    text: "verified".into(),
+                },
+            ],
+        );
+        let runtime = engine.runtime.clone();
+        let next = driver.clone();
+        driver.before_next_foreground(move || {
+            let root = runtime.project_root().unwrap();
+            fs::write(root.join("src/main.eps"), b"// edit").unwrap();
+            record_fixture_build(&runtime, false);
+            let id = runtime.current_request_id();
+            next.before_next_foreground(move || {
+                assert_eq!(runtime.current_request_id(), id);
                 record_fixture_build(&runtime, true);
             });
         });

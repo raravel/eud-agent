@@ -1435,11 +1435,13 @@ export async function sessionModelSettingsSave(
   sessionId: string,
   model: string,
   reasoning: ReasoningSelection | undefined,
+  provider?: ProviderId,
   invoke: InvokeFn = tauriInvoke,
 ): Promise<SessionModelSettings> {
   return toSessionModelSettings(
     await invoke("session_model_settings_save", {
       sessionId,
+      provider,
       model,
       reasoning,
     }),

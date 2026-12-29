@@ -169,10 +169,10 @@ describe("RemoteChat", () => {
     const user = userEvent.setup();
     render(<RemoteChat sessionId={null} projectName="Sample" onBack={() => {}} />);
 
-    const model = await screen.findByRole("combobox", { name: "세션 모델" });
+    const model = await screen.findByRole("button", { name: "세션 모델" });
     await waitFor(() => expect(model).toHaveTextContent("GPT Default"));
     await user.click(model);
-    await user.click(screen.getByRole("option", { name: "GPT Fast" }));
+    await user.click(screen.getByRole("button", { name: /GPT Fast/ }));
     expect(model).toHaveTextContent("GPT Fast");
     // The PC's default for new conversations is not changed from the phone.
     expect(commands()).not.toContain("provider_defaults_save");
@@ -194,13 +194,12 @@ describe("RemoteChat", () => {
     respond();
     const user = userEvent.setup();
     render(<RemoteChat sessionId={null} projectName="Sample" onBack={() => {}} />);
-    const model = await screen.findByRole("combobox", { name: "세션 모델" });
+    const model = await screen.findByRole("button", { name: "세션 모델" });
     await waitFor(() => expect(model).toHaveTextContent("GPT Default"));
     await user.type(screen.getByRole("combobox", { name: "지시 입력" }), "보스를 만들어 줘");
     await user.click(screen.getByRole("button", { name: "실행" }));
-    // The created session runs another model: the selects follow it.
-    await waitFor(() => expect(model).toHaveTextContent("GPT Fast"));
-    await waitFor(() => expect(screen.getByRole("combobox", { name: "추론 단계" })).toHaveTextContent(/.+/));
+    await waitFor(() => expect(screen.getByRole("button", { name: "세션 모델" }))
+      .toHaveTextContent(/GPT Fast\s*· 낮음/));
     expect(commands()).not.toContain("session_model_settings_save");
   });
 

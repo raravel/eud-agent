@@ -30,7 +30,6 @@ import {
   ImageIcon,
   CornerDownRightIcon,
   LoaderCircleIcon,
-  MessageCircleQuestionMarkIcon,
   PaperclipIcon,
   PlusIcon,
   SendIcon,
@@ -51,7 +50,7 @@ import {
   PromptInputTools,
 } from "@/components/ai-elements/prompt-input";
 import { PromptInputButton } from "@/components/ai-elements/prompt-input";
-import { ProviderPromptControls } from "@/components/ProviderPromptControls";
+import { ContextMeter, ProviderPromptControls } from "@/components/ProviderPromptControls";
 import { AgentTurnStatus } from "@/components/AgentTurnStatus";
 import { MentionComposer } from "@/components/MentionComposer";
 import { usePromptPrediction } from "@/components/usePromptPrediction";
@@ -138,14 +137,14 @@ export interface InstructionBoxProps {
   scopeIdentity?: string;
   /** A cancel/rewind command is waiting for the core. */
   actionBusy?: boolean;
-  /** Current session's immutable provider and provider-scoped model catalog. */
   modelSettings?: SessionModelSettings | null;
   /** Catalog load or session settings save in flight. */
   modelSettingsBusy?: boolean;
-  /** Persist a model selection within the already-bound provider. */
+  savingModel?: boolean;
   onModelSettingsChange?(
     model: string,
     reasoning: ReasoningSelection | undefined,
+    provider?: SessionModelSettings["provider"],
   ): void;
   /** Retry loading the bound provider catalog. */
   onModelSettingsReload?(): void;
@@ -176,6 +175,7 @@ export function InstructionBox({
   actionBusy = false,
   modelSettings,
   modelSettingsBusy = false,
+  savingModel = false,
   onModelSettingsChange,
   onModelSettingsReload,
   skills: loadedSkills,
@@ -238,6 +238,7 @@ export function InstructionBox({
     !ragLoading;
   const canSend =
     (state.canSend || steering) &&
+    !savingModel &&
     !actionBusy &&
     (steering || !autonomousBlocksNewRequest);
   // Plan feedback revises the proposed plan; it never starts an interview, and
@@ -255,11 +256,20 @@ export function InstructionBox({
   const pendingSkills = skillsAvailable
     ? skills.filter((skill) => skillSelections[skill.id] === true)
     : [];
-  const skillPickerDisabled =
-    !skillsAvailable ||
-    !state.hasProject ||
-    state.phase === "plan_review" ||
-    turnInFlight;
+  const skillPickerDisabled = !state.hasProject || !clarifyAvailable;
+  const activeSkills = [
+    ...(clarifyOn ? [{
+      id: "interview",
+      title: t("chat.input.interview"),
+      description: t("chat.input.interviewTitle"),
+      remove: () => setClarify(false),
+    }] : []),
+    ...pendingSkills.map((skill) => ({
+      ...skill,
+      id: `skill:${skill.id}`,
+      remove: () => setSkillActive(skill.id, false),
+    })),
+  ];
   const luckDefenseActive = pendingSkills.some((skill) => skill.id === LUCK_DEFENSE);
   const prediction = usePromptPrediction(
     predictionSessionId,
@@ -441,7 +451,7 @@ export function InstructionBox({
   return (
     <div
       data-testid="prompt-drop-zone"
-      className="relative border-t border-border p-3"
+      className="relative mx-auto w-full max-w-[824px] px-3 pb-3 pt-1"
       onDragEnter={(event) => {
         if (!event.dataTransfer.types.includes("Files")) return;
         event.preventDefault();
@@ -536,13 +546,13 @@ export function InstructionBox({
             })}
           </div>
         )}
-        {pendingSkills.length > 0 && (
+        {activeSkills.length > 0 && (
           <ul
             data-align="block-start"
             aria-label={t("chat.input.activeSkills")}
             className="flex w-full flex-wrap gap-1.5 px-3 pt-2"
           >
-            {pendingSkills.map((skill) => (
+            {activeSkills.map((skill) => (
               <li
                 key={skill.id}
                 className="flex min-w-0 max-w-64 items-center gap-1 rounded-md border border-primary/40 bg-primary/10 py-0.5 pr-0.5 pl-2 text-xs font-medium text-foreground"
@@ -558,7 +568,7 @@ export function InstructionBox({
                   aria-label={t("chat.input.turnOffSkill", { title: skill.title })}
                   disabled={skillPickerDisabled}
                   className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-background hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-default disabled:opacity-50"
-                  onClick={() => setSkillActive(skill.id, false)}
+                  onClick={skill.remove}
                 >
                   <XIcon className="size-3.5" aria-hidden="true" />
                 </button>
@@ -592,22 +602,26 @@ export function InstructionBox({
               <DropdownMenuTrigger asChild>
                 <PromptInputButton
                   type="button"
-                  variant={pendingSkills.length > 0 ? "secondary" : "ghost"}
+                  variant={activeSkills.length > 0 ? "secondary" : "ghost"}
                   aria-label={t("chat.input.pickSkill")}
-                  title={
-                    skillsAvailable
-                      ? t("chat.input.pickSkill")
-                      : t("chat.input.skillsEpsOnly")
-                  }
+                  title={t("chat.input.pickSkill")}
                   className="min-h-11 min-w-11"
                   disabled={skillPickerDisabled}
                 >
                   <PlusIcon className="size-4" aria-hidden="true" />
+                  {t("chat.input.skills")}
                 </PromptInputButton>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="start" side="top" className="w-72">
                 <DropdownMenuLabel>{t("chat.input.skills")}</DropdownMenuLabel>
-                {skills.map((skill) => (
+                <DropdownMenuCheckboxItem
+                  checked={clarifyOn}
+                  onCheckedChange={(checked) => setClarify(checked === true)}
+                  title={t("chat.input.interviewTitle")}
+                >
+                  <span className="font-medium">{t("chat.input.interview")}</span>
+                </DropdownMenuCheckboxItem>
+                {skillsAvailable && skills.map((skill) => (
                   <DropdownMenuCheckboxItem
                     key={skill.id}
                     checked={skillSelections[skill.id] === true}
@@ -662,51 +676,31 @@ export function InstructionBox({
                   attachments={attachments} change={setAttachments} />
               </>
             )}
-            <PromptInputButton
-              type="button"
-              variant="ghost"
-              className={
-                clarifyOn
-                  ? "bg-primary/15 text-primary hover:bg-primary/25 hover:text-primary"
-                  : undefined
-              }
-              aria-pressed={clarifyOn}
-              aria-label={t("chat.input.interview")}
-              disabled={!clarifyAvailable}
-              title={
-                clarifyAvailable
-                  ? t("chat.input.interviewTitle")
-                  : turnInFlight
-                    ? t("chat.input.interviewBusy")
-                    : t("chat.input.interviewPlan")
-              }
-              onClick={() => setClarify((value) => !value)}
-            >
-              <MessageCircleQuestionMarkIcon className="size-4" />
-              {t("chat.input.interview")}
-            </PromptInputButton>
             <ProviderPromptControls
+              key={scopeIdentity}
               settings={modelSettings}
               busy={modelSettingsBusy}
-              disabled={turnInFlight || actionBusy}
-              contextUsage={state.contextUsage}
+              disabled={turnInFlight || actionBusy || autonomousBlocksNewRequest}
               onChange={onModelSettingsChange}
               onReload={onModelSettingsReload}
             />
           </PromptInputTools>
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            <ContextMeter usage={state.contextUsage} />
             <DictationButton key={JSON.stringify([projectIdentity, scopeIdentity, draft])}
               input={textareaRef} change={setInstruction} disabled={ragLoading || actionBusy} />
-          <PromptInputSubmit
-            aria-label={steering ? t("chat.input.steerLabel") : t("chat.input.run")}
-            disabled={!canSend || staging || hasStaleMention}
-          >
-            {steering ? (
-              <CornerDownRightIcon className="size-4" />
-            ) : (
-              <SendIcon className="size-4" />
-            )}
-            {steering ? t("chat.input.steer") : t("chat.input.run")}
-          </PromptInputSubmit>
+            <PromptInputSubmit
+              aria-label={steering ? t("chat.input.steerLabel") : t("chat.input.run")}
+              disabled={!canSend || staging || hasStaleMention}
+            >
+              {steering ? (
+                <CornerDownRightIcon className="size-4" />
+              ) : (
+                <SendIcon className="size-4" />
+              )}
+              {steering ? t("chat.input.steer") : t("chat.input.run")}
+            </PromptInputSubmit>
+          </div>
         </PromptInputFooter>
       </PromptInput>
       {attachmentError !== null && (

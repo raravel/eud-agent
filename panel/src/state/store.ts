@@ -300,7 +300,7 @@ export interface PanelStore {
   /** Hydrate the session's team map tasks from its record. */
   setTeamTasks(tasks: TeamTask[]): void;
   /** Replace this session's latest typed Codex context snapshot. */
-  contextUsageReceived(usage: ContextUsage): void;
+  contextUsageReceived(usage: ContextUsage | null): void;
   /** `answer` — answer-only turn; back to ready. */
   answerReceived(text: string, buildWarning?: string, buildSummary?: string): void;
   /** `plan` — enter/refresh plan_review (revision replaces the active card). */

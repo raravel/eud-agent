@@ -110,6 +110,7 @@ export interface MapPromptInputProps {
   onModelSettingsChange?(
     model: string,
     reasoning: ReasoningSelection | undefined,
+    provider?: SessionModelSettings["provider"],
   ): void;
   onModelSettingsReload?(): void;
   /** Replaces the example request, e.g. where `@` mentions are unavailable. */
@@ -289,6 +290,7 @@ export function MapPromptInput({
     actionBusy || staging || onStageAttachment === undefined;
   const canSend =
     !(live && askPending) &&
+    !modelSettingsBusy &&
     !actionBusy &&
     !staging &&
     !hasStaleMentions &&
@@ -405,7 +407,7 @@ export function MapPromptInput({
   return (
     <div
       data-testid="map-prompt-drop-zone"
-      className="relative border-t border-border p-3"
+      className="relative mx-auto w-full max-w-[824px] px-3 pb-3 pt-1"
       onDragEnter={(event) => {
         if (!event.dataTransfer.types.includes("Files")) return;
         event.preventDefault();
@@ -439,7 +441,7 @@ export function MapPromptInput({
           {t("map.prompt.dropToAttach")}
         </div>
       )}
-      <PromptInput onSubmit={handleSend}>
+      <PromptInput className="relative" onSubmit={handleSend}>
         {attachments.length > 0 && (
           <div
             data-align="block-start"

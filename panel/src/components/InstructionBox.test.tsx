@@ -247,12 +247,13 @@ describe("InstructionBox — send gating (v2)", () => {
     const user = userEvent.setup();
     const onSend = vi.fn<(p: ChatPayload) => void>();
     render(<InstructionBox state={readyState()} onSend={onSend} />);
-    const toggle = screen.getByRole("button", { name: "인터뷰" });
     const input = screen.getByRole("combobox", { name: "지시 입력" });
-
-    expect(toggle).toHaveAttribute("aria-pressed", "false");
-    await user.click(toggle);
-    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "스킬 선택" })).toHaveTextContent("스킬");
+    await toggleSkill(user, "인터뷰");
+    expect(activeSkillTitles()).toEqual(["인터뷰"]);
+    await user.click(screen.getByRole("button", { name: "인터뷰 스킬 끄기" }));
+    expect(activeSkillTitles()).toEqual([]);
+    await toggleSkill(user, "인터뷰");
     await user.type(input, "디펜스 맵 만들어줘");
     await user.click(screen.getByRole("button", { name: "실행" }));
     expect(onSend).toHaveBeenLastCalledWith({
@@ -262,7 +263,7 @@ describe("InstructionBox — send gating (v2)", () => {
       executionMode: "interactive",
       clarify: true,
     });
-    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(activeSkillTitles()).toEqual([]);
 
     await user.type(input, "계속");
     await user.click(screen.getByRole("button", { name: "실행" }));
@@ -337,7 +338,7 @@ describe("InstructionBox — messages sent during a turn", () => {
     render(
       <InstructionBox state={thinkingState()} onSend={noop} onSteer={noop} />,
     );
-    expect(screen.getByRole("button", { name: "인터뷰" })).toBeDisabled();
+    expect(activeSkillTitles()).toEqual([]);
     expect(screen.getByRole("button", { name: "스킬 선택" })).toBeDisabled();
   });
 
@@ -468,9 +469,8 @@ describe("InstructionBox — plan_review feedback channel (EUD-074)", () => {
 
   it("offers no interview while the input is plan feedback", () => {
     render(<InstructionBox state={planReviewState()} onSend={noop} />);
-    const toggle = screen.getByRole("button", { name: "인터뷰" });
-    expect(toggle).toBeDisabled();
-    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("button", { name: "스킬 선택" })).toBeDisabled();
+    expect(activeSkillTitles()).toEqual([]);
   });
 
   it("switches the placeholder to the plan-feedback guidance", () => {
@@ -530,11 +530,12 @@ describe("InstructionBox — chat payload (v2)", () => {
     await user.click(screen.getByRole("button", { name: "스킬 선택" }));
     const items = await screen.findAllByRole("menuitemcheckbox");
     expect(items.map((item) => item.textContent)).toEqual([
+      "인터뷰",
       "운빨 디펜스 제작Create or revise a luck-based defense game.",
       "맵 용량 최적화Reduce MPQ block-table usage without gameplay changes.",
     ]);
-    expect(items[1]).toHaveAttribute("aria-checked", "false");
-    await user.click(items[1]!);
+    expect(items[2]).toHaveAttribute("aria-checked", "false");
+    await user.click(items[2]!);
     // Picking a skill closes the menu at once.
     expect(screen.queryByRole("menuitemcheckbox")).not.toBeInTheDocument();
 
@@ -691,8 +692,9 @@ describe("InstructionBox — chat payload (v2)", () => {
     );
 
     const picker = screen.getByRole("button", { name: "스킬 선택" });
-    expect(picker).toBeDisabled();
-    expect(picker).toHaveAttribute("title", "스킬은 EPS 대화에서만 사용할 수 있습니다");
+    await user.click(picker);
+    expect(await screen.findByRole("menuitemcheckbox")).toHaveTextContent("인터뷰");
+    await user.keyboard("{Escape}");
     expect(activeSkillTitles()).toEqual([]);
     expect(screen.getByRole("combobox", { name: "지시 입력" })).toHaveAttribute(
       "placeholder",
@@ -1159,7 +1161,7 @@ describe("InstructionBox — attachments", () => {
 });
 
 describe("InstructionBox — provider-bound model settings", () => {
-  it("renders the pinned provider, current model, and supported reasoning", () => {
+  it("shows the model and reasoning in one control without a provider badge", () => {
     render(
       <InstructionBox
         state={readyState()}
@@ -1168,16 +1170,16 @@ describe("InstructionBox — provider-bound model settings", () => {
         onModelSettingsChange={noop}
       />,
     );
-    expect(screen.getByText("Codex")).toBeInTheDocument();
-    expect(screen.getByRole("combobox", { name: "세션 모델" })).toHaveTextContent(
+    expect(screen.queryByText("Codex")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "세션 모델" })).toHaveTextContent(
       "GPT Default",
     );
-    expect(screen.getByRole("combobox", { name: "추론 단계" })).toHaveTextContent(
+    expect(screen.getByRole("button", { name: "세션 모델" })).toHaveTextContent(
       "보통",
     );
   });
 
-  it("changes models only inside the pinned provider", async () => {
+  it("uses the supported level when changing models", async () => {
     const onChange = vi.fn();
     render(
       <InstructionBox
@@ -1187,9 +1189,25 @@ describe("InstructionBox — provider-bound model settings", () => {
         onModelSettingsChange={onChange}
       />,
     );
-    await userEvent.click(screen.getByRole("combobox", { name: "세션 모델" }));
-    await userEvent.click(screen.getByRole("option", { name: "GPT Fast" }));
-    expect(onChange).toHaveBeenCalledWith("gpt-fast", { level: "low" });
+    await userEvent.click(screen.getByRole("button", { name: "세션 모델" }));
+    await userEvent.click(screen.getByRole("button", { name: /GPT Fast/ }));
+    expect(onChange).toHaveBeenCalledWith("gpt-fast", { level: "low" }, "codex");
+  });
+
+  it("distinguishes identical IDs across providers and keeps the reasoning choices open", async () => {
+    const onChange = vi.fn();
+    const claude = { ...modelSettings.models[0], provider: "claude-code" as const, displayName: "Claude Opus" };
+    const settings = { ...modelSettings, models: [...modelSettings.models, claude] };
+    const view = render(<InstructionBox state={readyState()} onSend={noop}
+      modelSettings={settings} onModelSettingsChange={onChange} />);
+    await userEvent.click(screen.getByRole("button", { name: "세션 모델" }));
+    await userEvent.click(screen.getByRole("button", { name: /Claude Opus/ }));
+    expect(onChange).toHaveBeenCalledWith("gpt-default", { level: "medium" }, "claude-code");
+    view.rerender(<InstructionBox state={readyState()} onSend={noop}
+      modelSettings={{ ...settings, provider: "claude-code" }} onModelSettingsChange={onChange} />);
+    expect(screen.getByRole("button", { name: /Claude Opus/ })).toHaveAttribute("aria-pressed", "true");
+    await userEvent.click(screen.getByRole("button", { name: "높음" }));
+    expect(onChange).toHaveBeenLastCalledWith("gpt-default", { level: "high" }, "claude-code");
   });
 
   it("changes reasoning without changing the selected model", async () => {
@@ -1202,12 +1220,12 @@ describe("InstructionBox — provider-bound model settings", () => {
         onModelSettingsChange={onChange}
       />,
     );
-    await userEvent.click(screen.getByRole("combobox", { name: "추론 단계" }));
-    await userEvent.click(screen.getByRole("option", { name: "높음" }));
-    expect(onChange).toHaveBeenCalledWith("gpt-default", { level: "high" });
+    await userEvent.click(screen.getByRole("button", { name: "세션 모델" }));
+    await userEvent.click(screen.getByRole("button", { name: "높음" }));
+    expect(onChange).toHaveBeenCalledWith("gpt-default", { level: "high" }, "codex");
   });
 
-  it("accepts a direct Ollama model name inside the pinned provider", async () => {
+  it("accepts a direct Ollama model name in the picker", async () => {
     const onChange = vi.fn();
     const ollamaSettings = {
       provider: "ollama" as const,
@@ -1234,10 +1252,11 @@ describe("InstructionBox — provider-bound model settings", () => {
         onModelSettingsChange={onChange}
       />,
     );
+    await userEvent.click(screen.getByRole("button", { name: "세션 모델" }));
     const input = screen.getByRole("textbox", { name: "세션 모델" });
     await userEvent.clear(input);
     await userEvent.type(input, "gpt-oss:20b{enter}");
-    expect(onChange).toHaveBeenCalledWith("gpt-oss:20b", undefined);
+    expect(onChange).toHaveBeenCalledWith("gpt-oss:20b", undefined, "ollama");
   });
 
   it("lets the user replace a configured model missing from the live catalog", async () => {
@@ -1251,15 +1270,15 @@ describe("InstructionBox — provider-bound model settings", () => {
         onModelSettingsReload={noop}
       />,
     );
-    const modelSelect = screen.getByRole("combobox", { name: "세션 모델" });
+    const modelSelect = screen.getByRole("button", { name: "세션 모델" });
     expect(modelSelect).toHaveTextContent("모델 선택");
     expect(
       screen.queryByRole("button", { name: "제공자 모델 다시 불러오기" }),
     ).not.toBeInTheDocument();
 
     await userEvent.click(modelSelect);
-    await userEvent.click(screen.getByRole("option", { name: "GPT Default" }));
-    expect(onChange).toHaveBeenCalledWith("gpt-default", { level: "medium" });
+    await userEvent.click(screen.getByRole("button", { name: /GPT Default/ }));
+    expect(onChange).toHaveBeenCalledWith("gpt-default", { level: "medium" }, "codex");
   });
 
   it("offers a provider-neutral retry control when the catalog is unavailable", async () => {
@@ -1288,8 +1307,7 @@ describe("InstructionBox — provider-bound model settings", () => {
         onModelSettingsChange={noop}
       />,
     );
-    expect(screen.getByRole("combobox", { name: "세션 모델" })).toBeDisabled();
-    expect(screen.getByRole("combobox", { name: "추론 단계" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "세션 모델" })).toBeDisabled();
   });
 });
 
@@ -1341,9 +1359,13 @@ describe("InstructionBox — 장시간 작업", () => {
     expect(
       screen.queryByRole("button", { name: "작업 중단" }),
     ).not.toBeInTheDocument();
-    expect(container.querySelector('[data-testid="active-turn-status"]')).toHaveClass(
-      "sm:flex-row",
-    );
+    const status = container.querySelector('[data-testid="active-turn-status"]');
+    expect(status).toHaveClass("flex-wrap");
+    expect(status).not.toHaveClass("border");
+    const frame = screen.getByTestId("prompt-drop-zone");
+    expect(frame).toContainElement(status as HTMLElement);
+    expect(frame).toContainElement(screen.getByRole("button", { name: "실행" }));
+    expect(frame).not.toHaveClass("border-t");
 
     await userEvent.click(
       screen.getByRole("button", { name: "장시간 작업 일시 중지" }),
@@ -1415,8 +1437,10 @@ describe("InstructionBox — session context usage", () => {
     await user.hover(trigger);
 
     expect(await screen.findByText("현재 컨텍스트")).toBeInTheDocument();
+    expect(screen.getByText("32.2K / 128K")).toBeInTheDocument();
     expect(screen.getByText("세션 누적")).toBeInTheDocument();
     expect(screen.getByText("캐시 입력")).toBeInTheDocument();
+    expect(screen.getByText("캐시 쓰기")).toBeInTheDocument();
     expect(screen.queryByText(/Total cost/i)).not.toBeInTheDocument();
   });
 
@@ -1443,7 +1467,7 @@ describe("InstructionBox — session context usage", () => {
     });
 
     render(<InstructionBox state={store.getState()} onSend={noop} />);
-
+    expect(screen.getByText("1 토큰")).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: /컨텍스트 .* 사용/ }),
     ).not.toBeInTheDocument();
