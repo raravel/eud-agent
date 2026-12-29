@@ -53,6 +53,21 @@ import {
   type DatWikiTable,
 } from "@/lib/ipc";
 import { cn } from "@/lib/utils";
+import { invoke } from "@/lib/transport";
+
+interface RagEffect {
+  id: number;
+  name: string;
+  width: number;
+  height: number;
+  duration: number;
+  iscript: number;
+  frames: number;
+  keywords: string[];
+}
+
+const effectDimensions = ["width", "height", "duration"] as const;
+const emptyEffectBounds = { widthMin: "", widthMax: "", heightMin: "", heightMax: "", durationMin: "", durationMax: "" };
 
 /** One object row's height in the virtual list, in pixels. */
 const ROW_HEIGHT = 34;
@@ -265,6 +280,12 @@ export function DatWikiView({ schema, loading, error, onRetry, focus }: DatWikiV
   const [tableId, setTableId] = useState<string | null>(null);
   const [objectId, setObjectId] = useState(0);
   const [query, setQuery] = useState("");
+  const [effectsOnly, setEffectsOnly] = useState(false);
+  const [effectBounds, setEffectBounds] = useState(emptyEffectBounds);
+  const [effects, setEffects] = useState<RagEffect[]>([]);
+  const [effectsStatus, setEffectsStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [effectsAttempt, setEffectsAttempt] = useState(0);
+  const effectsById = useMemo(() => new Map(effects.map((effect) => [effect.id, effect])), [effects]);
   const [values, setValues] = useState<DatWikiObjectValues | null>(null);
   const [valuesError, setValuesError] = useState<string | null>(null);
   const [valuesLoading, setValuesLoading] = useState(false);
@@ -276,6 +297,27 @@ export function DatWikiView({ schema, loading, error, onRetry, focus }: DatWikiV
     graphic: DatWikiGraphic;
   } | null>(null);
   const [slotChoice, setSlotChoice] = useState<{ key: string; slot: string } | null>(null);
+
+  useEffect(() => {
+    let current = true;
+    setEffectsStatus("loading");
+    invoke<RagEffect[]>("rag_effects").then(
+      (loaded) => {
+        if (!current) return;
+        setEffects(loaded);
+        setEffectsStatus("ready");
+      },
+      () => {
+        if (!current) return;
+        setEffects([]);
+        setEffectsOnly(false);
+        setEffectsStatus("error");
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [effectsAttempt]);
 
   const table = useMemo(
     () => schema?.tables.find((entry) => entry.id === tableId) ?? schema?.tables[0] ?? null,
@@ -294,6 +336,8 @@ export function DatWikiView({ schema, loading, error, onRetry, focus }: DatWikiV
     setTableId(nextTable);
     setObjectId(nextObject);
     setQuery("");
+    setEffectsOnly(false);
+    setEffectBounds(emptyEffectBounds);
   };
 
   // A sidebar request reveals its object; the nonce makes a repeat request a
@@ -305,6 +349,8 @@ export function DatWikiView({ schema, loading, error, onRetry, focus }: DatWikiV
     setTableId(focus.table);
     setObjectId(focus.objectId);
     setQuery("");
+    setEffectsOnly(false);
+    setEffectBounds(emptyEffectBounds);
   }, [focus]);
 
   // Load the selected object's values. A stale response never wins: only the
@@ -362,17 +408,31 @@ export function DatWikiView({ schema, loading, error, onRetry, focus }: DatWikiV
   const trimmed = query.trim().toLowerCase();
   const objects = useMemo(() => {
     if (table === null) return [];
-    if (trimmed === "") return table.objects;
-    return table.objects.filter(
-      (object) =>
-        (object.name ?? "").toLowerCase().includes(trimmed) || String(object.id) === trimmed,
-    );
-  }, [table, trimmed]);
+    return table.objects.filter((object) => {
+      const effect = table.id === "images" ? effectsById.get(object.id) : undefined;
+      if (table.id === "images" && effectsOnly) {
+        if (!effect) return false;
+        if (effectDimensions.some((dimension) => {
+          const min = effectBounds[`${dimension}Min`];
+          const max = effectBounds[`${dimension}Max`];
+          return (min !== "" && effect[dimension] < Number(min)) ||
+            (max !== "" && effect[dimension] > Number(max));
+        })) return false;
+      }
+      return trimmed === "" || (object.name ?? "").toLowerCase().includes(trimmed) ||
+        String(object.id) === trimmed ||
+        (effect !== undefined && [effect.name, ...effect.keywords].some((name) => name.toLowerCase().includes(trimmed)));
+    });
+  }, [table, trimmed, effectsOnly, effectBounds, effectsById]);
 
   // Virtualized object list: `sfxdata` alone holds 1144 rows and `tbl` 1547.
   const listRef = useRef<HTMLDivElement | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewport, setViewport] = useState(480);
+  useEffect(() => {
+    if (listRef.current) listRef.current.scrollTop = 0;
+    setScrollTop(0);
+  }, [table, trimmed, effectsOnly, effectBounds]);
   useEffect(() => {
     const element = listRef.current;
     if (element === null) return;
@@ -427,6 +487,7 @@ export function DatWikiView({ schema, loading, error, onRetry, focus }: DatWikiV
 
   const fieldsByName = new Map(table.fields.map((field) => [field.name, field]));
   const selected = objectAt(table, objectId);
+  const selectedEffect = table.id === "images" ? effectsById.get(objectId) : undefined;
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -461,6 +522,37 @@ export function DatWikiView({ schema, loading, error, onRetry, focus }: DatWikiV
           {objects.length} / {table.objects.length}
         </span>
       </div>
+
+      {table.id === "images" && (
+        <div className="flex flex-wrap items-center gap-3 border-b border-border px-3 py-2 text-xs">
+          <Button type="button" variant={effectsOnly ? "secondary" : "outline"} size="sm"
+            disabled={effectsStatus !== "ready" || effects.length === 0}
+            aria-pressed={effectsOnly} onClick={() => setEffectsOnly((value) => !value)}>
+            {t("wiki.effects.only")}
+          </Button>
+          {effectsStatus === "loading" && <span role="status">{t("wiki.effects.loading")}</span>}
+          {effectsStatus !== "loading" && effects.length === 0 && (
+            <>
+              <span role="status">{t(effectsStatus === "error" ? "wiki.effects.loadFailed" : "wiki.effects.empty")}</span>
+              <Button type="button" variant="outline" size="sm" onClick={() => setEffectsAttempt((attempt) => attempt + 1)}>
+                {t("wiki.effects.retry")}
+              </Button>
+            </>
+          )}
+          {effectsOnly && effectDimensions.map((dimension) => (
+            <div key={dimension} className="flex items-center gap-1">
+              <span>{t(`wiki.effects.${dimension}`)}</span>
+              {(["Min", "Max"] as const).map((bound) => (
+                <Input key={bound} type="number" min="0" step={dimension === "duration" ? "any" : "1"}
+                  className="h-8 w-20" value={effectBounds[`${dimension}${bound}`]}
+                  placeholder={t(`wiki.effects.${bound}`)}
+                  aria-label={`${t(`wiki.effects.${dimension}`)} ${t(`wiki.effects.${bound}`)}`}
+                  onChange={(event) => setEffectBounds((previous) => ({ ...previous, [`${dimension}${bound}`]: event.target.value }))} />
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
 
       {schema.picturesNotice !== undefined && (
         <p className="flex items-start gap-2 border-b border-border/60 bg-muted/30 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
@@ -587,6 +679,14 @@ export function DatWikiView({ schema, loading, error, onRetry, focus }: DatWikiV
               </figure>
             )}
           </div>
+
+          {selectedEffect && (
+            <div className="space-y-1 border-b border-border px-4 py-3 text-xs text-muted-foreground">
+              <p className="font-medium text-foreground">{selectedEffect.name}</p>
+              <p>{t("wiki.effects.metadata", { ...selectedEffect })}</p>
+              <p>{t("wiki.effects.source")}</p>
+            </div>
+          )}
 
           {valuesLoading && (
             <div className="flex items-center gap-2 p-4 text-sm text-muted-foreground">

@@ -12783,6 +12783,33 @@ mod tests {
             .unwrap();
         assert_eq!(result["count"], 1);
         assert!(result.get("reranked").is_none());
+    #[test]
+    #[ignore = "set RAG_RELEASE_INDEX to a local release artifact"]
+    fn search_docs_opens_effects_and_lessons_from_the_installed_index() {
+        let mut services = ToolServices::for_tests();
+        services.rag = Arc::new(crate::authoring_reference::tests::corpus_rag());
+        let runtime = services.session("authoring-references");
+        runtime.begin_request("reference-query", "project").unwrap();
+        for (query, path, expected) in [
+            ("이펙트 폭발 200x200 0.84초 Explosion2", "reference/images", "Image ID 333"),
+            ("영웅 부활 슬롯 재사용", "cunit-handles", "uniquenessIdentifier"),
+            ("스킬 타임라인 EUDQueue", "skill-timelines", "검증"),
+        ] {
+            let result = runtime
+                .execute(tools::SEARCH_DOCS_TOOL, &json!({"query": query, "k": 1}))
+                .unwrap();
+            assert_eq!(result["count"], 1, "{query}: {result}");
+            let hit = &result["hits"][0];
+            assert!(hit["source"].as_str().unwrap().contains(path), "{hit}");
+            let details = runtime
+                .execute(tools::DOCS_GET_TOOL, &json!({"ids": [hit["id"]]}))
+                .unwrap();
+            let doc = &details["documents"][0];
+            assert_eq!(doc["source"], hit["source"]);
+            assert!(doc["text"].as_str().unwrap().contains(expected), "{doc}");
+        }
+    }
+
         assert!(result["hits"][0].get("rerankScore").is_none());
         assert_eq!(result["hits"][0]["match"], "lexical");
     }

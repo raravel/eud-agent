@@ -1528,7 +1528,7 @@ fn eud_tool_registry() -> Vec<ToolSpec> {
         ),
         read_tool(
             SEARCH_DOCS_TOOL,
-            "Discover ranked reference chunks as compact exact previews. Inspect promising ids with docs_get; repeat only when the normalized query or returned stable ids can add new evidence.",
+            "Find EUD references and practical SCRMaps lessons by topic, preferably in Korean. For effect candidates search by Image ID, name, dimensions or duration (e.g. '이펙트 폭발 200x200 1초 이하', 'Image 333'). Inspect promising preview ids with docs_get for implementation, cautions and checks. Repeat only for new evidence.",
             schema(
                 json!({
                     "query": string_schema(),
