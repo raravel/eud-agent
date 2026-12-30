@@ -1,8 +1,7 @@
 /**
  * Reference chunk text → readable markdown for the "참고 문서" document tab.
  *
- * The index stores plain text, not
- * markdown: a `제목: …` header the tab already shows, page controls lines,
+ * The index stores plain text with a `제목: …` header, page controls,
  * `[[[CONTENT-ELEMENT-n]]]` placeholders for images/attachments that were not
  * indexed, and a `[댓글]` section of `- 작성자: 내용` lines. This keeps every line
  * break and indentation the text has, escapes markdown syntax so document text
@@ -11,7 +10,7 @@
  */
 import i18n from "@/lib/i18n";
 
-/** Page controls that carries no article content. */
+/** Page controls that carry no article content. */
 const NOISE_LINES = new Set([
   ">",
   "|",
@@ -19,7 +18,8 @@ const NOISE_LINES = new Set([
   "내PC 저장",
 ]);
 
-const CALENDAR_PROMPT = " 캘린더로 보내시겠습니까?";
+const CALENDAR_PROMPT = /^\S+ 캘린더로 보내시겠습니까\?$/;
+const SAVE_PROMPT = /^\S+ MYBOX 저장$/;
 const CHROME_SCAN_LINES = 40;
 
 const CONTENT_ELEMENT = /\[\[\[CONTENT-ELEMENT-\d+\]\]\]/g;
@@ -54,7 +54,7 @@ export function referenceMarkdown(text: string, title: string): string {
   // counts) that ends at the calendar prompt; the article starts after it.
   const chromeEnd = lines
     .slice(0, CHROME_SCAN_LINES)
-    .findIndex((line) => line.trim().endsWith(CALENDAR_PROMPT));
+    .findIndex((line) => CALENDAR_PROMPT.test(line.trim()));
   // The document tab shows the title; drop the `제목:` header (it is
   // sometimes repeated) and the bare title line some pages repeat after it.
   let start = chromeEnd + 1;
@@ -70,7 +70,7 @@ export function referenceMarkdown(text: string, title: string): string {
   for (const raw of lines.slice(start)) {
     const line = raw.trimEnd();
     const label = line.trim();
-    if (NOISE_LINES.has(label) || label.endsWith(CALENDAR_PROMPT) || label.endsWith(" MYBOX 저장")) continue;
+    if (NOISE_LINES.has(label) || CALENDAR_PROMPT.test(label) || SAVE_PROMPT.test(label)) continue;
     if (line.trim() === "") {
       if (blocks[blocks.length - 1].length > 0) blocks.push([]);
       continue;

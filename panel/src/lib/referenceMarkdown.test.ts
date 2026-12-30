@@ -3,6 +3,11 @@ import { describe, expect, it } from "vitest";
 import { referenceMarkdown } from "./referenceMarkdown";
 
 describe("referenceMarkdown", () => {
+  it("keeps sentences that end like a page control", () => {
+    const text = "본문\n자료를 일정 캘린더로 보내시겠습니까?\n문서 MYBOX 저장";
+    expect(referenceMarkdown(text, "예제")).toBe("본문  \n자료를 일정 캘린더로 보내시겠습니까?");
+  });
+
   it("drops the title header, page controls and attachment placeholders", () => {
     const text = [
       "제목: 쿠션 실험",
