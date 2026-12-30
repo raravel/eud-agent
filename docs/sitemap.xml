@@ -2,17 +2,17 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
         xmlns:xhtml="http://www.w3.org/1999/xhtml">
   <url>
-    <loc>https://raravel.github.io/eud-agent/</loc>
-    <lastmod>2026-11-20</lastmod>
-    <xhtml:link rel="alternate" hreflang="ko" href="https://raravel.github.io/eud-agent/" />
-    <xhtml:link rel="alternate" hreflang="en" href="https://raravel.github.io/eud-agent/en/" />
-    <xhtml:link rel="alternate" hreflang="x-default" href="https://raravel.github.io/eud-agent/en/" />
+    <loc>https://eud.mi3.dev/</loc>
+    <lastmod>2026-12-30</lastmod>
+    <xhtml:link rel="alternate" hreflang="ko" href="https://eud.mi3.dev/" />
+    <xhtml:link rel="alternate" hreflang="en" href="https://eud.mi3.dev/en/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://eud.mi3.dev/en/" />
   </url>
   <url>
-    <loc>https://raravel.github.io/eud-agent/en/</loc>
-    <lastmod>2026-11-20</lastmod>
-    <xhtml:link rel="alternate" hreflang="ko" href="https://raravel.github.io/eud-agent/" />
-    <xhtml:link rel="alternate" hreflang="en" href="https://raravel.github.io/eud-agent/en/" />
-    <xhtml:link rel="alternate" hreflang="x-default" href="https://raravel.github.io/eud-agent/en/" />
+    <loc>https://eud.mi3.dev/en/</loc>
+    <lastmod>2026-12-30</lastmod>
+    <xhtml:link rel="alternate" hreflang="ko" href="https://eud.mi3.dev/" />
+    <xhtml:link rel="alternate" hreflang="en" href="https://eud.mi3.dev/en/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://eud.mi3.dev/en/" />
   </url>
 </urlset>
