@@ -607,7 +607,7 @@ where
         Ok(())
     }
     /// Ensure the exact-root Windows sandbox backend is installed before a
-    /// project thread can run. The custom profile requires the elevated backend;
+    /// project thread can run. MXC can be ready without account setup;
     /// unsupported/denied setup fails closed instead of falling back to
     /// full-filesystem-read legacy workspace-write.
     #[cfg(windows)]
@@ -1066,12 +1066,15 @@ where
 /// app-server outlives the turn), and a write from one of those between two
 /// turns could not be told from the user's own edit; with it off, a change
 /// between turns is the user's, and the next turn's baseline takes it as is.
-pub(crate) const APP_SERVER_CONFIG_OVERRIDES: [&str; 7] = [
+pub(crate) const APP_SERVER_CONFIG_OVERRIDES: [&str; 8] = [
     "skills.include_instructions=false",
     "project_doc_max_bytes=0",
     "model_reasoning_summary=\"detailed\"",
     "web_search=\"live\"",
     "windows.sandbox=\"elevated\"",
+    // Let Codex probe native MXC support and policy. Otherwise keep elevated
+    // setup, including on hosts where registered Core does not own accounts.
+    "features.prefer_mxc=true",
     "features.unified_exec=false",
     "permissions.eud_workspace_read={description=\"eud-agent read-only project root\",filesystem={\":minimal\"=\"read\",\":workspace_roots\"={\".\"=\"read\"}},network={enabled=false}}",
 ];
@@ -1983,6 +1986,7 @@ mod app_server_override_tests {
         assert!(APP_SERVER_CONFIG_OVERRIDES.contains(&"project_doc_max_bytes=0"));
         assert!(APP_SERVER_CONFIG_OVERRIDES.contains(&"windows.sandbox=\"elevated\""));
         assert!(APP_SERVER_CONFIG_OVERRIDES.contains(&"web_search=\"live\""));
+        assert!(APP_SERVER_CONFIG_OVERRIDES.contains(&"features.prefer_mxc=true"));
         // No native command keeps running after its turn, in any session.
         assert!(APP_SERVER_CONFIG_OVERRIDES.contains(&"features.unified_exec=false"));
         assert!(APP_SERVER_CONFIG_OVERRIDES
