@@ -166,6 +166,11 @@
   },
   "chat": {
     "error": "Error: {{message}}",
+    "sandboxFailed": "Codex could not set up the Windows sandbox. Approve the Windows administrator prompt to repair it.",
+    "sandboxRepair": "Repair as administrator",
+    "sandboxReady": "The sandbox is ready. Send your request again.",
+    "sandboxCancelled": "The administrator prompt was cancelled. You can try again.",
+    "sandboxDetails": "Show error details",
     "isolatedStart": "Starting changes in an isolated workspace.",
     "seedMention": "Resource mention request",
     "seedAttachment": "Attachment analysis",

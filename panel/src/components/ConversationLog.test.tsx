@@ -20,6 +20,48 @@ import { describe, it, expect, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createPanelStore } from "@/state/store";
 import { ConversationLog } from "@/components/ConversationLog";
+import * as transport from "@/lib/transport";
+
+describe("Codex sandbox repair", () => {
+  it("offers one local repair, handles cancellation and waits for readiness", async () => {
+    const store = createPanelStore();
+    const message = "provider transport failed: codex_windows_sandbox_setup_failed: helper failed";
+    store.log("error", message);
+    store.log("warn", message);
+    const invoke = vi.spyOn(transport, "invoke")
+      .mockRejectedValueOnce("uac_cancelled")
+      .mockResolvedValueOnce(undefined);
+    try {
+      render(<ConversationLog log={store.getState().log} phase="ready" />);
+      const button = screen.getByRole("button", { name: "관리자 권한으로 복구" });
+      expect(screen.getAllByText(message)).toHaveLength(1);
+      fireEvent.click(button);
+      expect(button).toBeDisabled();
+      expect(await screen.findByRole("alert")).toHaveTextContent("취소");
+      fireEvent.click(button);
+      expect(await screen.findByText(/샌드박스가 준비됐습니다/)).toBeInTheDocument();
+      expect(invoke).toHaveBeenCalledWith("codex_sandbox_repair");
+      expect(invoke).toHaveBeenCalledTimes(2);
+    } finally {
+      invoke.mockRestore();
+    }
+  });
+
+  it("does not offer elevation for unrelated failures or remote chat", () => {
+    const store = createPanelStore();
+    store.log("error", "provider transport failed: disconnected");
+    const view = render(<ConversationLog log={store.getState().log} phase="ready" />);
+    expect(screen.queryByText("관리자 권한으로 복구")).toBeNull();
+    transport.setTransportKind("remote");
+    try {
+      store.log("error", "codex_windows_sandbox_setup_failed: failed");
+      view.rerender(<ConversationLog log={store.getState().log} phase="ready" />);
+      expect(screen.queryByText("관리자 권한으로 복구")).toBeNull();
+    } finally {
+      transport.setTransportKind(null);
+    }
+  });
+});
 
 describe("ConversationLog — message navigation", () => {
   it("previews questions and answers, and only searches conversation text", () => {

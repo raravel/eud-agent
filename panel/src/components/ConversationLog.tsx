@@ -51,6 +51,7 @@ import { Message, MessageContent } from "@/components/ai-elements/message";
 import { DiagramResponse } from "@/components/ai-elements/response";
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { Button } from "@/components/ui/button";
+import { invoke, isRemote } from "@/lib/transport";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { AgentStream, ToolList } from "@/components/AgentStream";
@@ -137,6 +138,7 @@ type ConversationRow =
   | { key: "tail"; type: "tail"; node: ReactNode };
 
 interface RowRenderContext {
+  sandboxRepairId?: number;
   phase: Phase;
   turn?: TurnState;
   activeProgressId: number | null;
@@ -149,8 +151,15 @@ interface RowRenderContext {
   renderUserMeta?: (entry: LogEntry) => ReactNode;
 }
 
+function isSandboxFailure(entry: LogEntry) {
+  return (entry.kind === "error" || entry.kind === "warn") && (
+    entry.text.includes("codex_windows_sandbox_setup_failed:") ||
+    entry.text.includes("strict Windows workspace sandbox setup did not complete")
+  );
+}
+
 export function ConversationLog({
-  log,
+  log: entries,
   phase,
   turn,
   ragLoading,
@@ -166,6 +175,19 @@ export function ConversationLog({
 }: ConversationLogProps) {
   const { t } = useTranslation();
   const busy = BUSY_PHASES.has(phase);
+  const log = useMemo(() => entries.filter((entry, index) => {
+    const following = entries[index + 1];
+    return !following || entry.kind === following.kind ||
+      !isSandboxFailure(entry) || !isSandboxFailure(following);
+  }), [entries]);
+  const sandboxRepairId = useMemo(() => {
+    if (busy || isRemote()) return;
+    for (let i = log.length - 1; i >= 0; i--) {
+      const entry = log[i];
+      if (entry.kind === "you" || entry.kind === "agent") return;
+      if (isSandboxFailure(entry)) return entry.id;
+    }
+  }, [busy, log]);
   const activeProgressId = useMemo(() => {
     if (!busy) return null;
     let latest: number | null = null;
@@ -206,6 +228,7 @@ export function ConversationLog({
         log={log}
         rows={rows}
         context={{
+          sandboxRepairId,
           phase,
           turn,
           activeProgressId,
@@ -533,6 +556,10 @@ function renderLogEntry(entry: LogEntry, context: RowRenderContext) {
     );
   }
 
+  if (entry.id === context.sandboxRepairId) {
+    return <SandboxRepair detail={entry.text} />;
+  }
+
   if (entry.detail !== undefined) {
     return (
       <DetailedLogRow entry={entry} className={MUTED_KIND_CLASS[entry.kind]} />
@@ -551,6 +578,41 @@ function renderLogEntry(entry: LogEntry, context: RowRenderContext) {
     >
       {isActive && <Spinner className="size-3.5 shrink-0" />}
       <span className="whitespace-pre-wrap break-words">{entry.text}</span>
+    </div>
+  );
+}
+
+function SandboxRepair({ detail }: { detail: string }) {
+  const { t } = useTranslation();
+  const [status, setStatus] = useState<"idle" | "pending" | "ready">("idle");
+  const [failure, setFailure] = useState("");
+  async function repair() {
+    setStatus("pending");
+    setFailure("");
+    try {
+      await invoke("codex_sandbox_repair");
+      setStatus("ready");
+    } catch (error) {
+      setFailure(String(error) === "uac_cancelled" ? t("app.chat.sandboxCancelled") : String(error));
+      setStatus("idle");
+    }
+  }
+  return (
+    <div className="flex max-w-[95%] flex-col items-start gap-2 text-sm" aria-live="polite">
+      {status === "ready" ? t("app.chat.sandboxReady") : (
+        <>
+          <span>{t("app.chat.sandboxFailed")}</span>
+          <Button type="button" size="sm" disabled={status === "pending"} onClick={repair}>
+            {status === "pending" && <Spinner className="size-3.5" />}
+            {t("app.chat.sandboxRepair")}
+          </Button>
+          {failure && <span role="alert" className="text-destructive">{failure}</span>}
+        </>
+      )}
+      <details className="max-w-full break-words text-xs text-muted-foreground">
+        <summary className="cursor-pointer">{t("app.chat.sandboxDetails")}</summary>
+        {detail}
+      </details>
     </div>
   );
 }

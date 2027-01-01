@@ -1009,6 +1009,23 @@ pub async fn provider_status_list(
 }
 
 #[tauri::command]
+pub async fn codex_sandbox_repair(
+    service: tauri::State<'_, ProviderService>,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        static REPAIR: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _guard = REPAIR.try_lock().map_err(|_| "repair_in_progress")?;
+        crate::codex_client::repair_windows_sandbox(&service.inner.dirs).await
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = service;
+        Err("windows_only".to_string())
+    }
+}
+
+#[tauri::command]
 pub async fn provider_install(
     app: tauri::AppHandle,
     service: tauri::State<'_, ProviderService>,

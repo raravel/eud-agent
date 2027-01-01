@@ -675,6 +675,7 @@ pub fn run() {
             provider_service::provider_settings,
             provider_service::provider_status_list,
             provider_service::provider_install,
+            provider_service::codex_sandbox_repair,
             provider_service::updates::provider_cli_update,
             provider_service::provider_login_start,
             provider_service::provider_login_status,

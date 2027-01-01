@@ -71,7 +71,7 @@ pub fn resolve_codex_cmd_for(
 pub fn ensure_codex_profile(dirs: &crate::config::DataDirs) -> Result<(), String> {
     std::fs::create_dir_all(dirs.codex_home_dir())
         .map_err(|_| "provider profile cannot be created".to_string())?;
-    crate::provider_secrets::harden_private_path(&dirs.codex_home_dir())?;
+    crate::provider_secrets::harden_private_path_if_needed(&dirs.codex_home_dir())?;
     // `model_supports_reasoning_summaries` lives here, not in a `-c` override:
     // Codex 0.179 dropped the key and refuses to start when `-c` names it,
     // while an unknown key in config.toml is only a warning. Older releases
@@ -81,9 +81,81 @@ skills.include_instructions = false\n\
 project_doc_max_bytes = 0\n\
 model_supports_reasoning_summaries = true\n";
     let path = dirs.codex_home_dir().join("config.toml");
-    crate::memory::write_atomic_bytes(&path, config)
-        .map_err(|_| "provider profile cannot be written".to_string())?;
-    crate::provider_secrets::harden_private_path(&path)
+    // Keep the managed profile hermetic, but retain Codex's successful provisioning.
+    let existing = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(_) => return Err("provider profile cannot be read".to_string()),
+    };
+    let elevated = existing
+        .parse::<toml::Table>()
+        .map_err(|_| "provider profile contains invalid TOML".to_string())?
+        .get("windows")
+        .and_then(|w| w.get("sandbox"))
+        .and_then(toml::Value::as_str)
+        == Some("elevated");
+    let mut managed = config.to_vec();
+    if elevated {
+        managed.extend_from_slice(b"\n[windows]\nsandbox = \"elevated\"\n");
+    }
+    if existing.as_bytes() != managed {
+        crate::memory::write_atomic_bytes(&path, &managed)
+            .map_err(|_| "provider profile cannot be written".to_string())?;
+    }
+    crate::provider_secrets::harden_private_path_if_needed(&path)
+}
+
+#[cfg(windows)]
+pub async fn repair_windows_sandbox(dirs: &crate::config::DataDirs) -> Result<(), String> {
+    let launch = resolve_codex_launch_config(dirs).map_err(|e| e.message)?;
+    let shell = PathBuf::from(std::env::var_os("SystemRoot").ok_or("missing SystemRoot")?)
+        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let output = tokio::process::Command::new(shell)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            include_str!("codex_sandbox_repair.ps1"),
+        ])
+        .env("EUD_CODEX_PATH", &launch.executable)
+        .env("CODEX_HOME", &launch.profile_dir)
+        .current_dir(&launch.profile_dir)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stdout);
+        return Err(if detail.trim().is_empty() {
+            format!("sandbox repair failed ({})", output.status)
+        } else {
+            detail.trim().to_owned()
+        });
+    }
+    time::timeout(Duration::from_secs(20), async {
+        let (mut client, _events) = CodexAppServerClient::spawn_app_server(
+            &launch.profile_dir,
+            &launch,
+            None,
+            WorkspaceAccess::Read,
+            true,
+            None,
+        )
+        .await
+        .map_err(|e| e.message)?;
+        client.ensure_initialized().await.map_err(|e| e.message)?;
+        if client
+            .windows_sandbox_ready()
+            .await
+            .map_err(|e| e.message)?
+        {
+            Ok(())
+        } else {
+            Err("sandbox_not_ready".to_string())
+        }
+    })
+    .await
+    .map_err(|_| "readiness_timeout".to_string())?
 }
 
 #[derive(Debug, Clone)]
@@ -344,6 +416,8 @@ struct AppServerReadContext<W> {
 }
 #[derive(Default)]
 struct AppServerTransportState {
+    #[cfg(windows)]
+    sandbox_setup: tokio::sync::Mutex<Option<tokio::sync::oneshot::Sender<Result<(), String>>>>,
     closed: std::sync::atomic::AtomicBool,
     exit_detail: std::sync::Mutex<Option<String>>,
     stderr_tail: std::sync::Mutex<Vec<u8>>,
@@ -617,25 +691,44 @@ where
             return Ok(());
         }
 
-        self.send_request(
-            "windowsSandbox/setupStart",
-            serde_json::json!({
-                "mode": "elevated",
-                "cwd": path_text(cwd)?,
-            }),
-        )
-        .await?;
+        // Subscribe before setupStart: the notification may precede its RPC response.
+        let (tx, mut completed) = tokio::sync::oneshot::channel();
+        *self.transport.sandbox_setup.lock().await = Some(tx);
+        let result = time::timeout(Duration::from_secs(120), async {
+            self.send_request(
+                "windowsSandbox/setupStart",
+                serde_json::json!({
+                    "mode": "elevated",
+                    "cwd": path_text(cwd)?,
+                }),
+            )
+            .await?;
 
-        let deadline = time::Instant::now() + Duration::from_secs(120);
-        while time::Instant::now() < deadline {
-            time::sleep(Duration::from_millis(500)).await;
-            if self.windows_sandbox_ready().await? {
-                return Ok(());
+            loop {
+                tokio::select! {
+                    biased;
+                    result = &mut completed => {
+                        result.map_err(|_| AppServerError::new("setup channel closed"))?
+                            .map_err(AppServerError::new)?;
+                        if !self.windows_sandbox_ready().await? {
+                            return Err(AppServerError::new("setup completed but sandbox is not ready"));
+                        }
+                        return Ok(());
+                    }
+                    _ = time::sleep(Duration::from_millis(500)) => {
+                        if self.windows_sandbox_ready().await? {
+                            return Ok(());
+                        }
+                    }
+                }
             }
-        }
-        Err(AppServerError::new(
-            "strict Windows workspace sandbox setup did not complete; approve the elevation prompt and retry",
-        ))
+        }).await;
+        self.transport.sandbox_setup.lock().await.take();
+        result
+            .unwrap_or_else(|_| Err(AppServerError::new("timed out after 120s")))
+            .map_err(|err| {
+                AppServerError::new(format!("codex_windows_sandbox_setup_failed: {err}"))
+            })
     }
 
     #[cfg(not(windows))]
@@ -1484,6 +1577,22 @@ where
                 }
             }
             (Some(method), None) => {
+                #[cfg(windows)]
+                if method == "windowsSandbox/setupCompleted" {
+                    if let Some(tx) = transport.sandbox_setup.lock().await.take() {
+                        let params = &message["params"];
+                        let result = if params["success"] == true {
+                            Ok(())
+                        } else {
+                            Err(params["error"]
+                                .as_str()
+                                .unwrap_or("setup failed")
+                                .to_owned())
+                        };
+                        let _ = tx.send(result);
+                    }
+                    continue;
+                }
                 approvals::record_file_change(&mut file_changes, method, message.get("params"));
                 let should_continue = handle_notification(
                     method,
@@ -1926,6 +2035,34 @@ mod app_server_override_tests {
         app_server_config_overrides, WorkspaceAccess, APP_SERVER_CONFIG_OVERRIDES,
         STRUCTURED_APP_SERVER_CONFIG_OVERRIDES,
     };
+
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "requires UAC approval and provisions the current user's Windows sandbox"]
+    async fn live_windows_sandbox_repair() {
+        let dirs = crate::config::DataDirs::from_bases(
+            std::path::Path::new(&std::env::var_os("APPDATA").unwrap()),
+            std::path::Path::new(&std::env::var_os("LOCALAPPDATA").unwrap()),
+        );
+        super::repair_windows_sandbox(&dirs).await.unwrap();
+    }
+
+    #[test]
+    fn sandbox_profile_survives_repeated_initialization() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = crate::config::DataDirs::from_bases(tmp.path(), tmp.path());
+        super::ensure_codex_profile(&dirs).unwrap();
+        let path = dirs.codex_home_dir().join("config.toml");
+        std::fs::write(&path, "[windows]\nsandbox = \"elevated\"\n").unwrap();
+        super::ensure_codex_profile(&dirs).unwrap();
+        super::ensure_codex_profile(&dirs).unwrap();
+        let config: toml::Value = std::fs::read_to_string(path).unwrap().parse().unwrap();
+        assert_eq!(config["windows"]["sandbox"].as_str(), Some("elevated"));
+        assert_eq!(
+            config["skills"]["include_instructions"].as_bool(),
+            Some(false)
+        );
+    }
 
     #[test]
     fn app_managed_codex_distribution_uses_the_provider_profile() {
@@ -2687,6 +2824,42 @@ mod appserver_tests {
             .await
             .expect("timed out waiting for app-server event")
             .expect("app-server event channel closed")
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn sandbox_failure_before_start_response_is_reported_immediately() {
+        let (client_write, server_read) = tokio::io::duplex(16384);
+        let (mut server, client_read) = tokio::io::duplex(16384);
+        let (mut client, _events) = CodexAppServerClient::new_with_stdio(client_read, client_write);
+        client.initialized = true;
+        let stub = tokio::spawn(async move {
+            let mut requests = BufReader::new(server_read).lines();
+            let id = assert_client_request(
+                &read_json_line(&mut requests).await,
+                "windowsSandbox/readiness",
+            );
+            write_json_line(
+                &mut server,
+                json!({"id":id,"result":{"status":"notConfigured"}}),
+            )
+            .await;
+            let id = assert_client_request(
+                &read_json_line(&mut requests).await,
+                "windowsSandbox/setupStart",
+            );
+            write_json_line(&mut server, json!({"method":"windowsSandbox/setupCompleted","params":{"mode":"elevated","success":false,"error":"helper failed"}})).await;
+            write_json_line(&mut server, json!({"id":id,"result":{}})).await;
+            std::future::pending::<()>().await;
+        });
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            client.ensure_workspace_sandbox(std::path::Path::new("C:\\project")),
+        )
+        .await
+        .unwrap();
+        stub.abort();
+        assert!(result.unwrap_err().message.contains("helper failed"));
     }
 
     #[tokio::test]

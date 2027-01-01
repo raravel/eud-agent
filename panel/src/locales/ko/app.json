@@ -166,6 +166,11 @@
   },
   "chat": {
     "error": "오류: {{message}}",
+    "sandboxFailed": "Codex의 Windows 샌드박스 설정에 실패했습니다. 복구하려면 Windows 관리자 권한 요청을 승인해 주세요.",
+    "sandboxRepair": "관리자 권한으로 복구",
+    "sandboxReady": "샌드박스가 준비됐습니다. 요청을 다시 보내 주세요.",
+    "sandboxCancelled": "관리자 권한 요청을 취소했습니다. 다시 시도할 수 있습니다.",
+    "sandboxDetails": "오류 상세 보기",
     "isolatedStart": "격리 워크스페이스에서 변경을 시작합니다.",
     "seedMention": "리소스 멘션 요청",
     "seedAttachment": "첨부 파일 분석",
