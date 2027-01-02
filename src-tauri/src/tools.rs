@@ -1261,7 +1261,7 @@ fn game_tools() -> Vec<ToolSpec> {
     vec![
         read_tool(
             GAME_OPEN_TOOL,
-            "Open the last built map in a hidden game and hold it before its first tick, to look into it step by step with game_eval. `players` (1-8, default 1) opens one client per human player. Returns the id `game` for the other game tools. Up to 4 games can be open, for example one before and one after a build_run. They stay open for the following calls of this turn and are closed when the turn ends.",
+            "Open the last built map in a hidden game and hold it before its first tick, to look into it step by step with game_eval. `players` (1-8, default 1) opens one client per human player. Returns the id `game` for the other game tools. Up to 4 games per conversation. They pause between turns and close after 15 idle minutes or a rebuild. Check game_list before opening another.",
             schema(json!({"players": integer_schema()}), &[]),
         ),
         read_tool(

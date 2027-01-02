@@ -508,6 +508,7 @@ pub struct RunRequest<'a> {
     pub time_limit: Duration,
     /// Where the screenshots of a test are written.
     pub shots_dir: Option<&'a Path>,
+    pub gallery: Option<&'a crate::game::gallery::Gallery>,
     /// The humans of a run without a script (1..=8; the map's human slots cap it).
     pub players: Option<u8>,
     /// Where a multiplayer run writes the desync dump of each player at the first Sync mismatch.
@@ -552,6 +553,7 @@ fn run_inner(
         map: request.map.to_path_buf(),
         starcraft,
         humans,
+        force_lan: files.as_ref().is_some_and(TestFiles::force_lan),
         slots,
         window: false,
     };
@@ -559,6 +561,9 @@ fn run_inner(
         async {
             let run = async {
                 let group = GameGroup::start(&runtime, &options).await?;
+                if let Some(gallery) = request.gallery {
+                    gallery.attach(&group);
+                }
                 let report = play(&group, request, files.as_ref(), debug).await;
                 group.close().await;
                 Ok(report)
@@ -1167,6 +1172,7 @@ mod tests {
                 profile: epmap.is_file(),
                 time_limit: RUN_TIME_LIMIT,
                 shots_dir: Some(roaming.path()),
+                gallery: None,
                 players: std::env::var("EUD_MAPTEST_PLAYERS")
                     .ok()
                     .and_then(|players| players.parse().ok()),

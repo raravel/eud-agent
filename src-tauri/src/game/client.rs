@@ -48,6 +48,7 @@ const OUTPUT_LINES: usize = 60;
 /// The console lines and the screenshots kept between two reads.
 const CONSOLE_LINES: usize = 300;
 const SCREENSHOTS: usize = 16;
+const LIVE_CONTROL: &str = include_str!("live_control.js");
 /// The start of the console message of an input that `recordInput` of `map_test/debug.js` records.
 const INPUT_PREFIX: &str = "map-debug-input ";
 
@@ -149,6 +150,8 @@ struct Reported {
     console: VecDeque<ConsoleLine>,
     omitted_lines: usize,
     screenshots: Vec<Screenshot>,
+    gallery: Option<(super::gallery::Gallery, usize)>,
+    automatic_shots: usize,
     inputs: Vec<Value>,
 }
 
@@ -257,6 +260,10 @@ impl GameClient {
         std::mem::take(&mut self.shared.reported.lock().screenshots)
     }
 
+    pub fn set_gallery(&self, gallery: super::gallery::Gallery, player: usize) {
+        self.shared.reported.lock().gallery = Some((gallery, player));
+    }
+
     /// The inputs that the script code of a debug run recorded.
     pub fn take_inputs(&self) -> Vec<Value> {
         std::mem::take(&mut self.shared.reported.lock().inputs)
@@ -318,11 +325,19 @@ impl GameClient {
     /// Runs the body of an async function in the script machine and returns its value as JSON. Code
     /// that runs longer than `limit` is stopped and the game is held.
     pub async fn run_script(&self, code: &str, limit: Duration) -> ScriptResult {
+        self.shared.reported.lock().automatic_shots = 0;
+        let live = self.shared.reported.lock().gallery.is_some();
+        let expression = if live {
+            let wrapper = LIVE_CONTROL.trim().replace('\n', " ");
+            format!("({wrapper})({SCRIPT_CONTROL}, async (control) => {{{code}\n}})")
+        } else {
+            format!("(async (control) => {{{code}\n}})({SCRIPT_CONTROL})")
+        };
         let evaluation = self.call(
             "Runtime.evaluate",
             json!({
                 // The code starts on line 1, so errors and `expect` results have its line numbers.
-                "expression": format!("(async (control) => {{{code}\n}})({SCRIPT_CONTROL})"),
+                "expression": expression,
                 "awaitPromise": true,
                 "returnByValue": true,
             }),
@@ -368,6 +383,25 @@ impl GameClient {
         let _ = self.call("Game.hold", json!({})).await;
     }
 
+    pub async fn take_checks(&self) -> Option<Value> {
+        let checks = self.read("expect.takeResults()").await;
+        let failed = checks
+            .as_ref()
+            .and_then(Value::as_array)
+            .is_some_and(|rows| rows.iter().any(|row| row["passed"] == false));
+        if failed && self.shared.reported.lock().gallery.is_some() && self.is_alive() {
+            let capture = self.call(
+                "Runtime.evaluate",
+                json!({
+                    "expression":"control.screenshot('__live_failed')",
+                    "awaitPromise":true, "returnByValue":true
+                }),
+            );
+            let _ = tokio::time::timeout(Duration::from_secs(2), capture).await;
+        }
+        checks
+    }
+
     /// Ends the client, by force if it does not end by itself.
     pub async fn quit(&self) {
         if self.is_alive() {
@@ -382,6 +416,10 @@ impl GameClient {
             self.process.kill();
             self.process.wait().await;
         }
+    }
+
+    pub fn terminate(&self) {
+        self.process.kill();
     }
 
     /// Waits until the process of the client ended.
@@ -436,13 +474,27 @@ impl Shared {
                 let png = base64::engine::general_purpose::STANDARD
                     .decode(params["data"].as_str().unwrap_or_default())
                     .unwrap_or_default();
-                reported.screenshots.push(Screenshot {
+                let shot = Screenshot {
                     name: params["name"].as_str().unwrap_or_default().to_string(),
                     tick: params["tick"].as_u64().unwrap_or_default(),
                     width: params["width"].as_u64().unwrap_or_default(),
                     height: params["height"].as_u64().unwrap_or_default(),
                     png,
-                });
+                };
+                let sink = reported.gallery.clone();
+                let automatic = sink.is_some() && shot.name.starts_with("__live_");
+                if automatic {
+                    if reported.automatic_shots >= 9 {
+                        return;
+                    }
+                    reported.automatic_shots += 1;
+                } else {
+                    reported.screenshots.push(shot.clone());
+                }
+                drop(reported);
+                if let Some((gallery, player)) = sink {
+                    gallery.push(player, &shot);
+                }
             }
             _ => {}
         }

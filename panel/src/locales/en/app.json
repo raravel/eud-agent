@@ -79,6 +79,20 @@
     "switchProject": "Switch Project"
   },
   "game": {
+    "remaining": "Closes in {{time}}",
+    "scene": {
+      "start": "Initial view",
+      "beforePress": "Before key press",
+      "afterPress": "After key press",
+      "beforeClick": "Before click",
+      "afterClick": "After click",
+      "failed": "After failed checks",
+      "error": "Script error"
+    },
+    "testing": "Testing",
+    "noShot": "Capture failed",
+    "unsaved": "Could not save image",
+    "closeFailed": "Could not close the game. Try again.",
     "label": "Play controls",
     "tick": "Tick {{tick}}",
     "hold": "Pause",

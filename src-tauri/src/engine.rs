@@ -1219,7 +1219,7 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
         let guard = self.begin_instruction_guard().await;
         let result = self.autonomous_resume_turn().await;
         self.end_instruction_guard(guard).await;
-        self.runtime.end_games();
+        self.runtime.hold_games().await;
         if result.is_ok() {
             self.launch_compiler();
         }
@@ -1372,7 +1372,7 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
             }
         }
         self.end_instruction_guard(guard).await;
-        self.end_turn_claims();
+        self.end_turn_claims().await;
         let shown = std::mem::take(&mut self.shown_worker_reports);
         if result.is_ok() && !self.last_turn_cancelled {
             if let Err(error) = self
@@ -1393,9 +1393,9 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
     /// End the path claims of the request a turn just left, whichever way it
     /// ended. A request that still holds its write registration (plan review,
     /// a pending write) keeps them until `release`, which ends them too. The
-    /// games of `game_open` always end.
-    fn end_turn_claims(&self) {
-        self.runtime.end_games();
+    /// session keeps its held games for follow-up turns.
+    async fn end_turn_claims(&self) {
+        self.runtime.hold_games().await;
         if self.runtime.write_ticket().is_some() {
             return;
         }
@@ -2382,7 +2382,7 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
         let guard = self.begin_instruction_guard().await;
         let result = self.plan_feedback_turn(req).await;
         self.end_instruction_guard(guard).await;
-        self.runtime.end_games();
+        self.runtime.hold_games().await;
         if result.is_ok() {
             self.launch_compiler();
         }
@@ -2478,7 +2478,7 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
         if result.is_ok() {
             self.launch_compiler();
         }
-        self.end_turn_claims();
+        self.end_turn_claims().await;
         result
     }
 
@@ -3666,6 +3666,28 @@ mod map_run_tests {
         drop(running_turn);
         assert!(idle_resume_error(&engine, |error| error.clone()).is_some());
     }
+}
+
+impl Drop for SessionWorker {
+    fn drop(&mut self) {
+        self.runtime.end_games();
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn session_game_view(
+    window: tauri::WebviewWindow,
+    registry: tauri::State<'_, crate::project_registry::ProjectRegistry>,
+    session_id: String,
+    close: Option<String>,
+    after: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let handle = registry.for_window(window.label())?;
+    let worker = engine_state(&handle).workers.lock().await.get(&session_id).cloned();
+    Ok(match worker {
+        Some(worker) => worker.runtime.game_view(close.as_deref(), after.as_deref()),
+        None => serde_json::json!({"games":[],"shots":[]}),
+    })
 }
 
 pub(crate) struct SessionWorker {

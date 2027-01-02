@@ -267,6 +267,7 @@ async fn evaluate(case: &Case, live: bool, source: &Path, runner: &DataDirs) -> 
                     profile: false,
                     time_limit: Duration::from_secs(20),
                     shots_dir: None,
+                    gallery: None,
                     players: None,
                     desync_dir: None,
                 },

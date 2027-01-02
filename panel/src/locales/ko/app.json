@@ -79,6 +79,20 @@
     "switchProject": "프로젝트 전환"
   },
   "game": {
+    "remaining": "{{time}} 후 자동 종료",
+    "scene": {
+      "start": "시작 화면",
+      "beforePress": "키 입력 전",
+      "afterPress": "키 입력 후",
+      "beforeClick": "클릭 전",
+      "afterClick": "클릭 후",
+      "failed": "검사 실패 확인 후",
+      "error": "스크립트 오류"
+    },
+    "testing": "테스트 진행 중",
+    "noShot": "화면 캡처 실패",
+    "unsaved": "사진 저장 실패",
+    "closeFailed": "게임을 종료하지 못했습니다. 다시 시도하세요.",
     "label": "플레이 조작",
     "tick": "틱 {{tick}}",
     "hold": "멈춤",

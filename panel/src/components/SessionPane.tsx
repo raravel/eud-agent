@@ -10,6 +10,7 @@ import { useSyncExternalStore, type ReactNode } from "react";
 import { Columns2, Maximize2, Minimize2, Rows2, Square, X } from "lucide-react";
 
 import { ConversationLog } from "@/components/ConversationLog";
+import { SessionGames } from "@/components/SessionGames";
 import type { SessionActivity } from "@/components/SessionSidebar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -282,6 +283,7 @@ export function SessionPane({
         onEditMessage={focused ? onEditMessage : undefined}
         editDisabled={!focused || editDisabled}
       />
+      <SessionGames key={sessionId} sessionId={sessionId} />
       {focused && children}
     </section>
   );

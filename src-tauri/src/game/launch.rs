@@ -33,6 +33,8 @@ pub struct GameOptions {
     pub slots: Vec<u8>,
     /// The players, in the order of the clients. More than one makes a LAN game on this computer.
     pub humans: Vec<Human>,
+    /// One-player network games are needed for chat input in migrated tests.
+    pub force_lan: bool,
     /// Opens the window of the game for the user.
     pub window: bool,
 }
@@ -109,7 +111,7 @@ pub(super) fn commands(
 ) -> Result<Vec<Command>, String> {
     let lan_port = match options.humans.len() {
         0 => return Err("게임에 사람 플레이어가 없습니다.".to_string()),
-        1 => None,
+        1 if !options.force_lan => None,
         _ => Some(free_lan_port()?),
     };
     options

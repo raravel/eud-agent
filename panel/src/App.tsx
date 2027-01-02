@@ -34,6 +34,7 @@ import {
 import { toast } from "sonner";
 import { Toaster } from "@/components/ui/sonner";
 import { GameBar } from "@/components/GameBar";
+import { closeSessionGames } from "@/components/SessionGames";
 import { Header, type RagState } from "@/components/Header";
 import type { BrowserSettingsActions } from "@/components/BrowserSettingsPanel";
 import type { MapVaultSettingsActions } from "@/components/MapVaultSettingsPanel";
@@ -2738,6 +2739,7 @@ export default function App() {
       const closing = paneLeaves(paneTree).find((leaf) => leaf.id === leafId);
       if (!closing) return;
       const next = closePane(paneTree, leafId);
+      closeSessionGames(closing.sessionId);
       setPaneTree(next);
       if (focusedLeafRef.current === leafId) {
         const neighbor = paneSibling(paneTree, leafId) ?? paneLeaves(next)[0];

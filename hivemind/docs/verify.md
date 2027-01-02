@@ -66,6 +66,45 @@ as open questions instead of changing working code. Both are runner gaps, not ma
 follows the game's local view and ignores a trigger's Center View, and the runner's use-map-settings start
 appears to give P1 melee start units (to be checked against the real game).
 
+### SC4J sessions and script migration (2027-01-02)
+
+Base: PR #4 at `b0071f2a`. Windows, local runtime under `target/pr4-runtime` via
+`EUD_MAPTEST_LOCAL_BASE`. No production runtime or original project test files replaced.
+
+- Baseline and changed tree: `python -B tools/ai-eval/run.py` passed 30/30 each.
+  This exercises reference solutions, not live model calls.
+- `cargo test --locked -p eud-agent --lib -- game:: tool_exec::game_tools:: map_test::`
+  passed 46 tests with 10 ignored. Separately ran the ignored
+  `a_game_stays_open_between_evaluations` against a two-client map. Two request IDs kept the
+  same game, both clients restored the tick-20 hash, both yielded PNGs, and a failed check
+  produced a capture. Idle expiration is tested using simulated time.
+- Panel: `npm test -- SessionGames GameBar MapDebugger MapTestSettingsPanel gamePlay src/App.test.tsx`
+  passed 93 tests. TypeScript build passed. The panel unit test mocks IPC.
+  The 15-minute idle timer has not been exercised in wall-clock time.
+- Hidden Tauri/WebView2 verification ran the s4b map in an isolated project. A test-only
+  loopback provider forwarded the game observations and PNGs to ephemeral Codex CLI calls.
+  The model opened the game, captured tick 40, pressed Q, captured tick 52, identified
+  6 enemies, 100 damage and a 5-second cooldown, and closed the game. The panel decoded
+  the images during the turn and opened the 640x480 image in its dialog. This verifies
+  the app's game and chat paths. The built-in Codex provider was not used for this run.
+- `python -B -m unittest discover -s tools/map-test-migration` passed 7 tests.
+  Compared five staged scripts with SC4J 0.3.0 + scr-v0.3.0-eud.1 on the same built maps.
+  Banner (3 checks), Q skill (6), departure (6) and four-player defense (15) matched
+  verdicts and check ticks. Solo defense passed 16 checks, with the final victory check at
+  tick 10658 instead of 10666. Do not assume exact timing parity. The two loops required
+  manual conversion. No automatic application to projects.
+- The full comparison used 12 local projects and the latest existing build of each.
+  Of 163 files, 6 contained comments only. Staged 146 conversions and 11 manual
+  adaptations. Of 157 paired runs, the old engine passed 109. The new one passed
+  126 (33 without assertions), failed 28, timed out in 2 and skipped 1. It retained
+  108 of the 109 old passes on v0.1.0. No original test files were overwritten.
+  Local evidence: `target/regression/index.html` and `target/regression/comparison.json`.
+- The sky lobby stall on v0.1.0 was resolved by the v0.1.1 host change verified below.
+- A debug map returned epScript locations and an attributed action share of 0.956.
+  An intentional infinite-loop fixture reported a hang at tick 1. A separate RPG fixture
+  reported failure. Exact counts on a controlled branch, full project migration and
+  rollback remain unverified.
+
 ### Game clients of SC4J 0.5.0 (2027-01-02)
 
 Bundle `sc4j-0.5.0+scr-eud-agent-v0.1.1` passed `the_pinned_bundle_installs` with a fresh

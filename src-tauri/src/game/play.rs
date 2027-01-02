@@ -348,6 +348,7 @@ fn play_options(
             map: map.to_path_buf(),
             starcraft: crate::map_context::resolve_starcraft_path(dirs)?,
             humans: launch::first_humans(&slots, 1),
+            force_lan: false,
             slots,
             window: true,
         },

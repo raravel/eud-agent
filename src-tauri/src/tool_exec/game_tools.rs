@@ -1,5 +1,3 @@
-//! `game_open`, `game_list`, `game_eval` and `game_close`: games that stay open between the tool calls of a turn.
-
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -34,9 +32,50 @@ const MAX_GAMES: usize = 4;
 /// and for a client to answer `game_list`.
 const LEVEL_LIMIT: Duration = Duration::from_secs(10);
 
-/// The games that `game_open` started. They end with their turn.
+const IDLE: Duration = Duration::from_secs(15 * 60);
+
+struct OpenGame {
+    group: Arc<GameGroup>,
+    last_action: Instant,
+    busy: bool,
+    build: Option<(std::path::PathBuf, std::time::SystemTime)>,
+}
+
+impl OpenGame {
+    fn expired(&self, now: Instant) -> bool {
+        !self.current() || (!self.busy && self.remaining(now).is_zero())
+    }
+
+    fn terminate(&self) {
+        for client in self.group.clients() {
+            client.terminate();
+        }
+    }
+
+    fn remaining(&self, now: Instant) -> Duration {
+        IDLE.saturating_sub(now.saturating_duration_since(self.last_action))
+    }
+
+    fn current(&self) -> bool {
+        self.build.as_ref().is_none_or(|(map, stamp)| {
+            std::fs::metadata(map).and_then(|m| m.modified()).ok() == Some(*stamp)
+        })
+    }
+}
+
 #[derive(Clone, Default)]
-pub(super) struct OpenGames(Arc<Mutex<Vec<Arc<GameGroup>>>>);
+pub(super) struct OpenGames(Arc<Mutex<Vec<OpenGame>>>);
+
+struct GameAction(OpenGames, String);
+
+impl Drop for GameAction {
+    fn drop(&mut self) {
+        if let Some(game) = self.0 .0.lock().iter_mut().find(|g| g.group.id() == self.1) {
+            game.busy = false;
+            game.last_action = Instant::now();
+        }
+    }
+}
 
 impl OpenGames {
     /// The games with a client that runs. The others are forgotten.
@@ -44,30 +83,77 @@ impl OpenGames {
         let mut games = self.0.lock();
         let (open, ended) = std::mem::take(&mut *games)
             .into_iter()
-            .partition::<Vec<_>, _>(|game| game.is_open());
-        games.clone_from(&open);
+            .partition::<Vec<_>, _>(|game| game.group.is_open() && !game.expired(Instant::now()));
+        let groups = open.iter().map(|g| Arc::clone(&g.group)).collect();
+        *games = open;
         drop(games);
-        drop(ended);
-        open
+        for entry in ended {
+            entry.terminate();
+        }
+        groups
     }
 
-    fn add(&self, game: Arc<GameGroup>) {
-        self.0.lock().push(game);
+    fn add(
+        &self,
+        group: Arc<GameGroup>,
+        build: Option<(std::path::PathBuf, std::time::SystemTime)>,
+    ) {
+        let mut games = self.0.lock();
+        let first = games.is_empty();
+        games.push(OpenGame {
+            group,
+            last_action: Instant::now(),
+            busy: false,
+            build,
+        });
+        if first && games[0].build.is_some() {
+            let weak = Arc::downgrade(&self.0);
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    let Some(inner) = weak.upgrade() else { break };
+                    let games = OpenGames(inner);
+                    if !crate::map_test::available() {
+                        games.clear();
+                    }
+                    if games.list().is_empty() {
+                        break;
+                    }
+                }
+            });
+        }
+    }
+
+    fn begin(&self, id: &str) -> Result<GameAction, String> {
+        let mut games = self.0.lock();
+        let game = games
+            .iter_mut()
+            .find(|game| game.group.id() == id)
+            .ok_or("게임이 종료되었습니다.")?;
+        if game.busy {
+            return Err("게임이 실행 중입니다.".into());
+        }
+        game.busy = true;
+        Ok(GameAction(self.clone(), id.to_owned()))
     }
 
     /// Takes a game out. It ends with its last owner.
     fn remove(&self, id: &str) {
         let mut games = self.0.lock();
-        let index = games.iter().position(|game| game.id() == id);
+        let index = games.iter().position(|game| game.group.id() == id);
         let removed = index.map(|index| games.remove(index));
         drop(games);
-        drop(removed);
+        if let Some(entry) = removed {
+            entry.terminate();
+        }
     }
 
     /// Ends all games.
     pub(super) fn clear(&self) {
         let ended = std::mem::take(&mut *self.0.lock());
-        drop(ended);
+        for entry in ended {
+            entry.terminate();
+        }
     }
 }
 
@@ -83,6 +169,40 @@ fn number_argument(args: &Value, name: &str, maximum: u64) -> Result<Option<usiz
 }
 
 impl SessionToolRuntime {
+    pub(crate) async fn hold_games(&self) {
+        let games = self.games.list();
+        join_all(games.iter().map(|group| async move {
+            let hold = join_all(group.clients().iter().filter(|c| c.is_alive())
+                .map(|c| c.call("Game.hold", json!({}))));
+            if !matches!(tokio::time::timeout(LEVEL_LIMIT, hold).await, Ok(results) if results.iter().all(Result::is_ok)) {
+                self.games.remove(group.id());
+            }
+        })).await;
+    }
+
+    pub(crate) fn game_view(&self, close: Option<&str>, after: Option<&str>) -> Value {
+        if let Some(id) = close {
+            if id == "*" {
+                self.games.clear();
+            } else {
+                self.games.remove(id);
+            }
+        }
+        let games: Vec<_> = self
+            .games
+            .0
+            .lock()
+            .iter()
+            .map(|g| {
+                json!({
+                    "id": g.group.id(), "busy": g.busy,
+                    "seconds": g.remaining(Instant::now()).as_secs()
+                })
+            })
+            .collect();
+        json!({"games":games, "shots":self.gallery.since(after)})
+    }
+
     fn cancellation_bridge(&self) -> Option<ProcessCancellationBridge> {
         self.cancellation
             .lock()
@@ -112,6 +232,9 @@ impl SessionToolRuntime {
             return Err("빌드된 맵이 없습니다. 먼저 build_run을 실행하세요.".to_string());
         }
         let slots = launch::human_slots(&map, project.source_map_path().ok().as_deref());
+        let modified = std::fs::metadata(&map)
+            .and_then(|m| m.modified())
+            .map_err(|e| e.to_string())?;
         if slots.len() < count {
             return Err(format!(
                 "맵의 사람 슬롯은 {}개라서 {count}명으로 열 수 없습니다.",
@@ -123,6 +246,7 @@ impl SessionToolRuntime {
         let options = GameOptions {
             starcraft: crate::map_context::resolve_starcraft_path(&self.services.dirs)?,
             humans: launch::first_humans(&slots, count),
+            force_lan: false,
             slots,
             window: false,
             map,
@@ -145,7 +269,8 @@ impl SessionToolRuntime {
         let state =
             crate::game::block_on(group.clients()[0].state()).map_err(|error| error.to_string())?;
         let id = group.id().to_string();
-        self.games.add(group);
+        self.gallery.attach(&group);
+        self.games.add(group, Some((options.map.clone(), modified)));
         runtime.write_declarations(project.root());
         let mut opened =
             json!({"game": id, "state": state["state"], "tick": state["tick"], "players": players});
@@ -185,6 +310,14 @@ impl SessionToolRuntime {
             .filter(|code| !code.trim().is_empty())
             .ok_or("code가 필요합니다.")?;
         let group = self.named_game(args)?;
+        let _action = if self
+            .user_game()
+            .is_some_and(|user| Arc::ptr_eq(&user, &group))
+        {
+            None
+        } else {
+            Some(self.games.begin(group.id())?)
+        };
         let clients = group.clients();
         let only = number_argument(args, "client", clients.len() as u64)?.map(|client| client - 1);
         if let Some(only) = only.filter(|only| !clients[*only].is_alive()) {
@@ -349,7 +482,7 @@ async fn evaluate(
             let mut result = None;
             if only.unwrap_or(*index) == *index {
                 let value = client.run_script(code, limit).await;
-                result = Some((value, client.read("expect.takeResults()").await));
+                result = Some((value, client.take_checks().await));
                 if open.fetch_sub(1, Ordering::AcqRel) == 1 {
                     done.send_replace(true);
                 }
@@ -534,16 +667,44 @@ mod tests {
     }
 
     #[test]
+    fn idle_limit_excludes_active_calls_and_build_replacement_is_final() {
+        let games = OpenGames::default();
+        let group = Arc::new(GameGroup::without_clients());
+        games.add(group.clone(), None);
+        let start = games.0.lock()[0].last_action;
+        assert!(!games.0.lock()[0].expired(start + IDLE - Duration::from_secs(1)));
+        assert!(games.0.lock()[0].expired(start + IDLE));
+        let action = games.begin(group.id()).unwrap();
+        assert!(!games.0.lock()[0].expired(start + IDLE));
+        assert!(games.begin(group.id()).is_err());
+        assert!(OpenGames::default().begin(group.id()).is_err());
+        drop(action);
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let stamp = file.as_file().metadata().unwrap().modified().unwrap();
+        games.0.lock()[0].build = Some((file.path().into(), stamp));
+        assert!(!games.0.lock()[0].expired(Instant::now()));
+        drop(file);
+        assert!(games.0.lock()[0].expired(Instant::now()));
+    }
+
+    #[test]
     fn a_game_is_found_by_its_identifier() {
         let games = OpenGames::default();
         let add = || {
             let game = Arc::new(GameGroup::without_clients());
-            games.add(Arc::clone(&game));
+            games.add(Arc::clone(&game), None);
             game.id().to_string()
         };
         let (first, second) = (add(), add());
         assert_ne!(first, second);
-        let open = || games.0.lock().clone();
+        let open = || {
+            games
+                .0
+                .lock()
+                .iter()
+                .map(|g| g.group.clone())
+                .collect::<Vec<_>>()
+        };
         assert_eq!(find_game(open(), Some(&second)).unwrap().id(), second);
         let error = find_game(open(), Some("g0")).err().unwrap();
         assert!(error.contains("g0") && error.ends_with(&format!("{first}, {second}")));
@@ -621,6 +782,7 @@ mod tests {
         let options = GameOptions {
             starcraft: crate::map_context::resolve_starcraft_path(&dirs).unwrap(),
             humans: launch::first_humans(&slots, 1),
+            force_lan: false,
             slots,
             window: false,
             map,
@@ -634,8 +796,8 @@ mod tests {
                 GameGroup::start(&runtime, &options)
             );
             let (first, second) = (Arc::new(first.unwrap()), Arc::new(second.unwrap()));
-            games.add(Arc::clone(&first));
-            games.add(Arc::clone(&second));
+            games.add(Arc::clone(&first), None);
+            games.add(Arc::clone(&second), None);
             let tick = |evaluated: Vec<Evaluated>| match &evaluated[0].result {
                 ScriptResult::Value(tick) => tick.as_u64().unwrap(),
                 other => panic!("{other:?}"),
@@ -714,6 +876,7 @@ mod tests {
         let options = GameOptions {
             starcraft: crate::map_context::resolve_starcraft_path(&dirs).unwrap(),
             humans: launch::first_humans(&slots, 2),
+            force_lan: false,
             slots,
             window: false,
             map,
@@ -737,6 +900,37 @@ mod tests {
             let both = values(&evaluate(&group, None, ticks, limit).await);
             assert_eq!(both[0][0], 20);
             assert_eq!(both[0], both[1]);
+            let gallery = crate::game::gallery::Gallery::new(roaming.path(), "lan");
+            gallery.attach(&group);
+            let session = SessionToolRuntime::for_tests();
+            let group = Arc::new(group);
+            session.begin_request("first", "test-project").unwrap();
+            session.games.add(group.clone(), None);
+            session.hold_games().await;
+            session.begin_request("second", "test-project").unwrap();
+            assert_eq!(session.games.list()[0].id(), group.id());
+            assert_eq!(values(&evaluate(&group, None, ticks, limit).await), both);
+            let checkpoint =
+                "globalThis.branch = await control.saveState(); await control.advance(5);";
+            values(&evaluate(&group, None, checkpoint, limit).await);
+            let restore = "await control.loadState(globalThis.branch);";
+            values(&evaluate(&group, None, restore, limit).await);
+            assert_eq!(values(&evaluate(&group, None, ticks, limit).await), both);
+            let shots = gallery.since(None);
+            assert!(shots
+                .iter()
+                .any(|s| s["player"] == 1 && s["tick"] == 20 && s["png"].is_string()));
+            assert!(shots
+                .iter()
+                .any(|s| s["player"] == 2 && s["tick"] == 20 && s["png"].is_string()));
+            let failed = evaluate(&group, None, "expect(1).toBe(2);", limit).await;
+            assert_eq!(failed[0].checks[0]["passed"], false);
+            let last = gallery.since(None);
+            let next = gallery.since(last.last().unwrap()["id"].as_str());
+            assert!(gallery
+                .since(next.last().unwrap()["id"].as_str())
+                .iter()
+                .any(|s| s["name"] == "__live_failed"));
 
             // A look into one client does not move the game.
             let name = "return game.players.getLocal().getName();";

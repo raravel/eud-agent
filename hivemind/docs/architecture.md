@@ -175,6 +175,8 @@ never get them.
 Modules below `game/`:
 
 - `launch.rs`: the human slots of a map and the command line of every client.
+  A one-player script with `// @network lan` hosts on loopback so chat input works.
+  A one-player script without this directive runs in single-player mode.
 - `control.rs`: the WebSocket connection with its requests, responses and events.
 - `client.rs`: one client: start, advance, script code, console, screenshots, end.
 - `group.rs`: the clients of one game, kept at the same tick, and the report with the runtime status.
@@ -240,7 +242,7 @@ several players `firstDifference` is the first tick after which their hashes dif
 request evaluates.
 
 `game_open`, `game_list`, `game_eval` and `game_close` (`tool_exec/game_tools.rs`) keep up to four
-hidden games open between the calls of a turn; the end of the turn closes them. Every game has an id
+hidden games per conversation. Turn completion holds the clients. Rebuilding, closing the session or 15 minutes of inactivity releases them. Every game has an id
 (`g1`, `g2` and so on, not reused until the app restarts), which `game_eval` and `game_close` take. `game_eval`
 runs code in every client, or in one while the others play along, and brings all of them to the same tick
 afterwards. `game_list` also shows the game in the play window of the project, with `openedBy` `user` in

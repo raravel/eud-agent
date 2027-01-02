@@ -599,6 +599,7 @@ pub async fn map_debug_run(
             epmap: epmap.is_file().then_some(epmap.as_path()),
             time_limit: Duration::from_secs(600),
             shots_dir: None,
+            gallery: None,
             desync_dir: None,
         };
         execute(&dirs, &root, &request, None, options)
@@ -670,6 +671,7 @@ fn debug_run(root: &Path, script: Option<&str>, run: (u32, u8), options: Value) 
         profile: false,
         time_limit: RUN_TIME_LIMIT,
         shots_dir: None,
+        gallery: None,
         players: Some(run.1),
         desync_dir: None,
     };

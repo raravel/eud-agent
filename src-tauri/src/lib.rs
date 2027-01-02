@@ -317,7 +317,6 @@ pub fn run() {
             let data_dirs = config::DataDirs::resolve(&*app)?;
             i18n::init_from_config(&data_dirs);
             map_test::refresh_availability(&data_dirs);
-            map_test::start_install(app.handle().clone(), data_dirs.clone());
             // Non-fatal: a failed dir create resurfaces on first write with context.
             if let Err(error) = data_dirs.ensure_dirs() {
                 eprintln!("eud-agent: cannot create data dirs: {error}");
@@ -434,6 +433,8 @@ pub fn run() {
             // configured path.
             let registry = project_registry::ProjectRegistry::new(data_dirs.clone());
             app.manage(registry.clone());
+            // A cached install can immediately announce availability to the registry.
+            map_test::start_install(app.handle().clone(), data_dirs.clone());
             let imports =
                 map_import::MapImportStore::with_registry(data_dirs.clone(), registry.clone());
             if let Err(error) = imports.cleanup_startup() {
@@ -661,6 +662,7 @@ pub fn run() {
             map_test::map_test_settings,
             map_test::debug::map_debug_run,
             game::play::game_play_state,
+            engine::session_game_view,
             game::play::game_play_open,
             game::play::game_play_control,
             map_test::map_test_settings_save,

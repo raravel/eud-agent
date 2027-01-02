@@ -1200,8 +1200,8 @@ pub struct SessionToolRuntime {
     /// verifier evidence (file/line diagnostics, not only counts).
     last_build_result: Arc<Mutex<Option<Value>>>,
     sound_build_required: Arc<Mutex<bool>>,
-    /// The games of `game_open`, until the turn ends.
     games: game_tools::OpenGames,
+    gallery: crate::game::gallery::Gallery,
     autonomous_pause_requested: Arc<AtomicBool>,
     /// Messages the user sent while this session's turn runs.
     steer_inbox: crate::steer::SteerInbox,
@@ -1232,6 +1232,7 @@ impl SessionToolRuntime {
     ) -> Self {
         let (ask_waiting, _) = tokio::sync::watch::channel(false);
         Self {
+            gallery: crate::game::gallery::Gallery::new(services.dirs.app_local_data(), &session_id),
             services,
             session_id,
             kind,
@@ -3553,9 +3554,6 @@ impl SessionToolRuntime {
             .as_deref()
             .is_some_and(|current| current != request_id);
         self.services.writes.clear_session_claims(&self.session_id);
-        if replaced {
-            self.end_games();
-        }
         // The new request goes first: an ask of the old one registered after
         // the cancel below finds it gone ([`Self::ask_wait`] checks again
         // after registering).
@@ -4281,7 +4279,7 @@ impl SessionToolRuntime {
         self.services.writes.clear_claims(request_id);
     }
 
-    /// Ends the games that `game_open` started in the turn that ends.
+    /// Release the session's clients when its worker leaves the project.
     pub(crate) fn end_games(&self) {
         self.games.clear();
     }
@@ -5721,6 +5719,7 @@ impl SessionToolRuntime {
                     .then(|| PathBuf::from(&result.artifacts.output_map));
                 let mut value = build_run_observation(result)?;
                 if let Some(map) = checked_map {
+                    self.games.clear();
                     let runtime = self.map_runtime_check(
                         &map,
                         started,
@@ -7525,6 +7524,7 @@ impl SessionToolRuntime {
             profile: false,
             time_limit,
             shots_dir: None,
+            gallery: None,
             // Two humans where the map has two human slots, so a local-player branch
             // that changes shared state shows up as a desync without any test.
             players: Some(CRASH_CHECK_PLAYERS),
@@ -7684,6 +7684,7 @@ impl SessionToolRuntime {
                 profile,
                 time_limit,
                 shots_dir: shots_dir.as_deref(),
+                gallery: Some(&self.gallery),
                 players: run
                     .is_none()
                     .then(|| players.unwrap_or(CRASH_CHECK_PLAYERS))

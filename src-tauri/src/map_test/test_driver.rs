@@ -101,6 +101,10 @@ pub fn is_test_folder(path: &Path) -> bool {
 }
 
 impl TestFiles {
+    pub fn force_lan(&self) -> bool {
+        self.players.len() == 1 && directive(&self.players[0].code, "@network") == Some("lan")
+    }
+
     /// Reads a test file, or the files of a test folder.
     pub fn read(path: &Path) -> Result<Self, String> {
         if !path.is_dir() {
@@ -231,7 +235,7 @@ impl Played {
             ScriptResult::TimedOut => self.timed_out = true,
             ScriptResult::Gone => self.gone = true,
         }
-        let taken = client.read("expect.takeResults()").await;
+        let taken = client.take_checks().await;
         for check in taken
             .as_ref()
             .and_then(Value::as_array)
@@ -460,7 +464,7 @@ mod tests {
         write(
             folder.path(),
             &[
-                ("a.test.js", "// @player Raravel\nawait control.advance(1);"),
+                ("a.test.js", "// @network lan\n// @player Raravel\nawait control.advance(1);"),
                 ("b.test.js", ""),
             ],
         );
@@ -470,6 +474,8 @@ mod tests {
         };
         assert_eq!(name("a.test.js"), "Raravel");
         assert_eq!(name("b.test.js"), "tester");
+        assert!(TestFiles::read(&folder.path().join("a.test.js")).unwrap().force_lan());
+        assert!(!TestFiles::read(&folder.path().join("b.test.js")).unwrap().force_lan());
     }
 
     #[test]

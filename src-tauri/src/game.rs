@@ -7,6 +7,7 @@
 
 pub mod client;
 pub mod control;
+pub mod gallery;
 pub mod group;
 pub mod launch;
 pub mod play;
