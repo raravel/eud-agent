@@ -1219,6 +1219,7 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
         let guard = self.begin_instruction_guard().await;
         let result = self.autonomous_resume_turn().await;
         self.end_instruction_guard(guard).await;
+        self.runtime.end_games();
         if result.is_ok() {
             self.launch_compiler();
         }
@@ -1391,8 +1392,10 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
 
     /// End the path claims of the request a turn just left, whichever way it
     /// ended. A request that still holds its write registration (plan review,
-    /// a pending write) keeps them until `release`, which ends them too.
+    /// a pending write) keeps them until `release`, which ends them too. The
+    /// games of `game_open` always end.
     fn end_turn_claims(&self) {
+        self.runtime.end_games();
         if self.runtime.write_ticket().is_some() {
             return;
         }
@@ -2379,6 +2382,7 @@ impl<R: RuntimeExecutor, S: EventSink> AgentEngine<R, S> {
         let guard = self.begin_instruction_guard().await;
         let result = self.plan_feedback_turn(req).await;
         self.end_instruction_guard(guard).await;
+        self.runtime.end_games();
         if result.is_ok() {
             self.launch_compiler();
         }

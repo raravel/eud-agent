@@ -25,7 +25,9 @@ struct Case {
     prompt: String,
     initial: String,
     solution: String,
+    /// The test, which runs in the client of every player.
     script: String,
+    players: usize,
     dat: Option<Change>,
 }
 
@@ -240,23 +242,37 @@ async fn evaluate(case: &Case, live: bool, source: &Path, runner: &DataDirs) -> 
             "failed"
         }
     } else {
-        let script = fx.root.join("oracle.test.js");
-        fs::write(&script, &case.script)?;
-        let report = map_test::run(
-            runner,
-            &RunRequest {
-                map: &output,
-                script: Some(&script),
-                frames: None,
-                epmap: None,
-                profile: false,
-                time_limit: Duration::from_secs(20),
-                shots_dir: None,
-                players: None,
-                desync_dir: None,
-            },
-            None,
-        )
+        let script = if case.players > 1 {
+            let folder = fx.root.join("oracle");
+            fs::create_dir_all(&folder)?;
+            for player in 1..=case.players {
+                fs::write(folder.join(format!("p{player}.js")), &case.script)?;
+            }
+            folder
+        } else {
+            let file = fx.root.join("oracle.test.js");
+            fs::write(&file, &case.script)?;
+            file
+        };
+        // `map_test::run` calls `block_on`, which panics inside an async runtime.
+        let report = tokio::task::block_in_place(|| {
+            map_test::run(
+                runner,
+                &RunRequest {
+                    map: &output,
+                    source_map: Some(source),
+                    script: Some(&script),
+                    frames: None,
+                    epmap: None,
+                    profile: false,
+                    time_limit: Duration::from_secs(20),
+                    shots_dir: None,
+                    players: None,
+                    desync_dir: None,
+                },
+                None,
+            )
+        })
         .map_err(|e| anyhow!("{e}"))?;
         result["runtime"] = report["runtime"]["status"].clone();
         result["checks"] = json!(report["script"]["expects"].as_array().map(Vec::len));

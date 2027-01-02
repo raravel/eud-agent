@@ -15,6 +15,7 @@ import {
   MapIcon,
   PanelRightClose,
   PanelRightOpen,
+  Play,
   Settings,
   SlidersHorizontal,
   Smartphone,
@@ -54,6 +55,12 @@ export interface HeaderProps {
   onProjectBuild?: () => void;
   /** True while that build runs — the trigger stays disabled until it settles. */
   projectBuilding?: boolean;
+  /** Start the last built map in the play window; without it there is no Play button. */
+  onPlay?: () => void;
+  /** True while the play window opens. */
+  playOpening?: boolean;
+  /** True while a game is open or the `status` event reports a build. */
+  playDisabled?: boolean;
   /** Open or focus the separate Map Agent workbench window. */
   onOpenMapAgent?: () => void;
   /** Open the Map window on its "맵 속성" dialog (제목·설명·플레이어·포스). */
@@ -172,6 +179,9 @@ export function Header({
   hasProject = true,
   onProjectBuild,
   projectBuilding = false,
+  onPlay,
+  playOpening = false,
+  playDisabled = false,
   onOpenMapAgent,
   onOpenMapProperties,
   onOpenScmdraft,
@@ -238,6 +248,28 @@ export function Header({
               <Hammer className="size-4" aria-hidden="true" />
             )}
             {projectBuilding ? t("app.header.building") : t("app.header.build")}
+          </Button>
+        )}
+        {onPlay && (
+          <Button
+            type="button"
+            size="default"
+            variant="outline"
+            className="gap-1.5"
+            disabled={
+              !projectAvailable || !hasProject || projectBuilding || playOpening || playDisabled
+            }
+            onClick={onPlay}
+          >
+            {playOpening ? (
+              <Spinner
+                aria-hidden="true"
+                className="size-4 shrink-0 motion-reduce:animate-none"
+              />
+            ) : (
+              <Play className="size-4" aria-hidden="true" />
+            )}
+            {t("app.header.play")}
           </Button>
         )}
         {onOpenMapAgent && (

@@ -103,7 +103,7 @@ impl MapChecks {
         let (scripts, _) = super::project_test_scripts(root, usize::MAX);
         let original = scripts
             .into_iter()
-            .map(|(name, file)| (name, crate::bootstrap::sha256_file(&file).ok()))
+            .map(|(name, file)| (name, crate::map_test::test_driver::hash(&file)))
             .collect();
         Self {
             initial_revision: Some(initial.to_owned()),

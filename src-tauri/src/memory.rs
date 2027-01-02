@@ -897,7 +897,7 @@ const TRANSIENT_RETRIES: u32 = 7;
 /// `ERROR_ACCESS_DENIED`, `ERROR_SHARING_VIOLATION`, `ERROR_LOCK_VIOLATION`.
 /// A real permission problem returns the same code, which is why the retries
 /// are few and short: the last attempt still reports the original error.
-const TRANSIENT_OS_ERRORS: [i32; 3] = [5, 32, 33];
+pub(crate) const TRANSIENT_OS_ERRORS: [i32; 3] = [5, 32, 33];
 
 pub(crate) fn retry_transient<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     let mut backoff = std::time::Duration::from_millis(20);

@@ -1200,6 +1200,8 @@ pub struct SessionToolRuntime {
     /// verifier evidence (file/line diagnostics, not only counts).
     last_build_result: Arc<Mutex<Option<Value>>>,
     sound_build_required: Arc<Mutex<bool>>,
+    /// The games of `game_open`, until the turn ends.
+    games: game_tools::OpenGames,
     autonomous_pause_requested: Arc<AtomicBool>,
     /// Messages the user sent while this session's turn runs.
     steer_inbox: crate::steer::SteerInbox,
@@ -1262,6 +1264,7 @@ impl SessionToolRuntime {
             provider_identity: Arc::new(Mutex::new(None)),
             last_build_result: Arc::new(Mutex::new(None)),
             sound_build_required: Arc::new(Mutex::new(false)),
+            games: game_tools::OpenGames::default(),
             autonomous_pause_requested: Arc::new(AtomicBool::new(false)),
             steer_inbox: crate::steer::SteerInbox::default(),
         }
@@ -3550,6 +3553,9 @@ impl SessionToolRuntime {
             .as_deref()
             .is_some_and(|current| current != request_id);
         self.services.writes.clear_session_claims(&self.session_id);
+        if replaced {
+            self.end_games();
+        }
         // The new request goes first: an ask of the old one registered after
         // the cancel below finds it gone ([`Self::ask_wait`] checks again
         // after registering).
@@ -4273,6 +4279,11 @@ impl SessionToolRuntime {
     /// path missed.
     pub(crate) fn end_request_claims(&self, request_id: &str) {
         self.services.writes.clear_claims(request_id);
+    }
+
+    /// Ends the games that `game_open` started in the turn that ends.
+    pub(crate) fn end_games(&self) {
+        self.games.clear();
     }
 
     /// Claim project files `request_id` changes, so another session's turn
@@ -5665,6 +5676,10 @@ impl SessionToolRuntime {
             "plugin_remove" => self.plugin_remove(request_id, args),
             "plugin_move" => self.plugin_move(request_id, args),
             tools::MAP_TEST_RUN_TOOL => self.map_test_run(request_id, args),
+            tools::GAME_OPEN_TOOL => self.game_open(args),
+            tools::GAME_LIST_TOOL => self.game_list(),
+            tools::GAME_EVAL_TOOL => self.game_eval(args),
+            tools::GAME_CLOSE_TOOL => self.game_close(args),
             tools::BUILD_RUN_TOOL => {
                 let started = Instant::now();
                 let project_id = self
@@ -7496,9 +7511,14 @@ impl SessionToolRuntime {
         };
         let epmap = epmap_beside(map);
         let root = self.project_root().ok();
+        if let Some((root, bundle)) = root.as_deref().zip(crate::map_test::installed(&self.services.dirs).ok()) {
+            bundle.write_declarations(root);
+        }
         let desync_dir = root.as_deref().and_then(|root| fresh_desync_dir(root, None));
+        let source_map = self.services.native().source_map_path().ok();
         let request = crate::map_test::RunRequest {
             map,
+            source_map: source_map.as_deref(),
             script: None,
             frames: Some(crate::map_test::CRASH_CHECK_FRAMES),
             epmap: epmap.as_deref(),
@@ -7525,7 +7545,7 @@ impl SessionToolRuntime {
     }
 
     /// `map_test_run`: plays the current revision's last successful build with the project's tests
-    /// (`.test.js`, and the older `.mtest` scripts).
+    /// (`.test.js` files and folders).
     fn map_test_run(&self, request_id: &str, args: &Value) -> Result<Value, String> {
         let started = tool_call_started();
         if !crate::map_test::available() {
@@ -7564,7 +7584,7 @@ impl SessionToolRuntime {
         };
         if players.is_some() && frames.is_none() {
             return Err(
-                "players는 frames(스크립트 없이 실행)와 함께만 씁니다. 테스트 파일은 `// @players N` 머리말로 인원을 정합니다."
+                "players는 frames(스크립트 없이 실행)와 함께만 씁니다. 여러 명 테스트는 tests/이름/ 폴더에 p1.js, p2.js처럼 플레이어마다 파일을 둡니다."
                     .to_string(),
             );
         }
@@ -7586,13 +7606,19 @@ impl SessionToolRuntime {
             return Err("map_test_run은 현재 리비전을 성공적으로 빌드한 맵을 실행합니다. 먼저 build_run을 실행하세요.".to_string());
         }
         let root = project.root().to_path_buf();
+        let source_map = project.source_map_path().ok();
         let (scripts, omitted) = if frames.is_some() {
             (Vec::new(), 0)
         } else if let Some(path) = path {
             let (relative, absolute) = crate::fs_tools::resolve(&root, path)?;
-            if !is_map_test_file(&relative) || !absolute.is_file() {
+            let found = if absolute.is_dir() {
+                crate::map_test::test_driver::is_test_folder(&absolute)
+            } else {
+                is_map_test_file(&relative) && absolute.is_file()
+            };
+            if !found {
                 return Err(format!(
-                    "{relative}은(는) 프로젝트의 테스트 파일(.test.js 또는 .mtest)이 아닙니다."
+                    "{relative}은(는) 테스트가 아닙니다. 테스트는 tests/이름.test.js 파일이거나 p1.js가 있는 tests/이름/ 폴더입니다."
                 ));
             }
             (vec![(relative, absolute)], 0)
@@ -7649,6 +7675,7 @@ impl SessionToolRuntime {
             let desync_dir = fresh_desync_dir(&root, label.as_deref());
             let request = crate::map_test::RunRequest {
                 map: &map,
+                source_map: source_map.as_deref(),
                 script: run.as_ref().map(|(_, absolute)| absolute.as_path()),
                 frames: run
                     .is_none()
@@ -7663,12 +7690,12 @@ impl SessionToolRuntime {
                     .filter(|players| *players >= 2),
                 desync_dir: desync_dir.as_deref(),
             };
-            let hash = request.script.and_then(|path| crate::bootstrap::sha256_file(path).ok());
+            let hash = request.script.and_then(crate::map_test::test_driver::hash);
             let report = if let Some(debug) = args.get("debug").filter(|v| !v.is_null()) {
                 if frames.is_none() && path.is_none() {
                     return Err("debug에는 frames 또는 단일 테스트 path가 필요합니다.".into());
                 }
-                crate::map_test::debug::execute(&self.services.dirs, &root, &request, token, debug.clone(), None)
+                crate::map_test::debug::execute(&self.services.dirs, &root, &request, token, debug.clone())
             } else {
                 crate::map_test::run(&self.services.dirs, &request, token)
             };
@@ -7687,10 +7714,6 @@ impl SessionToolRuntime {
                 if let Some(rows) = debug["timeline"].as_array_mut() {
                     let stride = rows.len().div_ceil(12).max(1);
                     *rows = rows.iter().step_by(stride).cloned().collect();
-                }
-                if let Some(lines) = debug["lines"].as_array_mut() {
-                    lines.sort_by_key(|line| line["breakpoint"] != true);
-                    lines.truncate(16);
                 }
                 observation["debug"] = debug;
             }
@@ -8550,7 +8573,7 @@ const MAP_TEST_OBSERVATION_BYTES: usize = 36 * 1024;
 /// The time limit of the next run of a tool call that started at `started`, `None` when too little is left.
 fn map_test_time_limit(started: Instant) -> Option<Duration> {
     let remaining = MAP_TEST_TOOL_BUDGET.checked_sub(started.elapsed())?;
-    let usable = remaining.checked_sub(crate::map_test::FRAME_TIMEOUT + Duration::from_secs(25))?;
+    let usable = remaining.checked_sub(crate::map_test::RESPONSE_LIMIT)?;
     (usable >= crate::map_test::MIN_RUN_TIME).then(|| usable.min(crate::map_test::RUN_TIME_LIMIT))
 }
 
@@ -8616,6 +8639,7 @@ fn epmap_beside(map: &Path) -> Option<PathBuf> {
     epmap.is_file().then_some(epmap)
 }
 
+mod game_tools;
 pub(crate) mod map_verification;
 
 /// Whether a project path names a map test: a JavaScript test (`NAME.test.js`) or an older `.mtest` script.
@@ -8624,7 +8648,8 @@ fn is_map_test_file(path: &str) -> bool {
     lower.ends_with(".test.js") || lower.ends_with(".mtest")
 }
 
-/// `build/test/shots/<test>/` of one test (`tests/a.test.js` or `tests/a.mtest` → `build/test/shots/a`).
+/// `build/test/shots/<test>/` of one test (`tests/a.test.js` or `tests/a.mtest` → `build/test/shots/a`, the
+/// folder `tests/a` → `a_players`).
 fn shots_dir_for(root: &Path, label: &str) -> PathBuf {
     let name = label.strip_prefix("tests/").unwrap_or(label);
     let lower = name.to_lowercase();
@@ -8632,8 +8657,9 @@ fn shots_dir_for(root: &Path, label: &str) -> PathBuf {
         .iter()
         .find(|suffix| lower.ends_with(*suffix))
         .map_or(name.len(), |suffix| name.len() - suffix.len());
+    let players = if cut == name.len() { "_players" } else { "" };
     let stem = name[..cut].replace(['/', '\\'], "_");
-    root.join("build").join("test").join("shots").join(stem)
+    root.join("build").join("test").join("shots").join(stem + players)
 }
 
 /// The humans of the crash check after a build and of a plain `map_test_run`: two, capped by the
@@ -8716,17 +8742,22 @@ fn relativize_shots(value: &mut Value, root: &Path) -> Vec<(String, PathBuf)> {
     shown
 }
 
-/// The tests of `tests/` (`.test.js` and `.mtest`, not recursive), sorted, at most `limit`, and how many more there are.
+/// The tests of `tests/` (`.test.js`, `.mtest` and folders, not recursive), sorted, at most `limit`, and how many more there are.
 fn project_test_scripts(root: &Path, limit: usize) -> (Vec<(String, PathBuf)>, usize) {
     let Ok(entries) = std::fs::read_dir(root.join("tests")) else {
         return (Vec::new(), 0);
     };
     let mut scripts: Vec<(String, PathBuf)> = entries
         .flatten()
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
         .filter_map(|entry| {
             let name = entry.file_name().to_string_lossy().into_owned();
-            is_map_test_file(&name).then(|| (format!("tests/{name}"), entry.path()))
+            let kind = entry.file_type().ok()?;
+            let is_test = if kind.is_dir() {
+                crate::map_test::test_driver::is_test_folder(&entry.path())
+            } else {
+                kind.is_file() && is_map_test_file(&name)
+            };
+            is_test.then(|| (format!("tests/{name}"), entry.path()))
         })
         .collect();
     scripts.sort_by(|left, right| left.0.cmp(&right.0));
@@ -9956,6 +9987,7 @@ mod tests {
         assert_eq!(names, ["tests/a.mtest", "tests/b.test.js", "tests/c.TEST.JS"]);
         assert_eq!(omitted, 0);
         assert!(shots_dir_for(&root, "tests/b.test.js").ends_with(Path::new("shots").join("b")));
+        assert!(shots_dir_for(&root, "tests/b").ends_with(Path::new("shots").join("b_players")));
         assert!(shots_dir_for(&root, "tests/c.TEST.JS").ends_with(Path::new("shots").join("c")));
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -14960,6 +14992,23 @@ mod tests {
         services.bind_for_tests(&project);
         let root = services.native().project_root().unwrap();
         (services, root)
+    }
+
+    #[test]
+    fn a_game_tool_needs_an_open_game() {
+        let (services, _) = claims_project("game-tools");
+        let runtime = services.session("game-session");
+
+        assert_eq!(runtime.game_list().unwrap(), json!({"games": []}));
+        let none = "열린 게임이 없습니다. game_open으로 먼저 여세요.";
+        assert_eq!(
+            runtime.game_eval(&json!({"code": "return 1;"})).unwrap_err(),
+            format!("game이 필요합니다. {none}")
+        );
+        assert_eq!(
+            runtime.game_close(&json!({"game": "g0"})).unwrap_err(),
+            format!("게임 g0은(는) 열려 있지 않습니다. {none}")
+        );
     }
 
     #[test]

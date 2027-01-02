@@ -66,6 +66,39 @@ as open questions instead of changing working code. Both are runner gaps, not ma
 follows the game's local view and ignores a trigger's Center View, and the runner's use-map-settings start
 appears to give P1 melee start units (to be checked against the real game).
 
+### Game clients of SC4J 0.5.0 (2027-01-02)
+
+Bundle `sc4j-0.5.0+scr-eud-agent-v0.1.1` passed `the_pinned_bundle_installs` with a fresh
+local base. With that download, `a_map_plays_in_the_installed_engine` passed four-player
+LAN on AgentSolo-01 sky (10/10 checks, selectable computer races) and AgentWorkers-01
+four (15/15, fixed races). Source and built map SHA-256 values stayed unchanged.
+
+Bundle `sc4j-0.5.0+scr-eud-agent-v0.1.0`, installed by `map_test::tests::the_pinned_bundle_installs` through
+the real download path (pinned sizes and SHA-256 matched, 14 s).
+
+- `tools/ai-eval/run.py` with the reference solutions: 30 of 30 tasks pass, the 24 with a map run included.
+  The six synchronization tasks play two clients.
+- `map_test::tests::a_map_plays_in_the_installed_engine` with maps of euddraft 0.10: an endless loop in
+  epScript is `hang` with its file, function and line, with one and with two players; a read of a wrong
+  address is `failed` with the address and the line; a change under a local-player condition is `desync`
+  with the dumps of both players; a player who leaves with `control.quit()` does not end the test of the other.
+- `tool_exec::game_tools::tests::a_game_stays_open_between_evaluations`: two clients stay at the same tick
+  with the same state hash after code in both, in one, and after code that was stopped at its time limit.
+- `tool_exec::game_tools::tests::two_open_games_do_not_affect_each_other`: two games advance at the same
+  time by different ticks, and one goes on after the other was closed.
+- `tool_exec::game_tools::tests::a_running_game_is_listed_held_resumed_and_closed`: a game of the play window,
+  started hidden, is listed as `running` with `openedBy` `user`; code holds it, advances it by 10 ticks and
+  resumes it, and the play window has no game after it was closed.
+- `game::play::tests::the_control_bar_moves_the_game`: in a hidden game, resume, hold, advance by 1 and 100
+  ticks, save and load each give the expected state and tick.
+- `map_test::debug::debug_local_runtime_replays_and_rewinds` (a map with a zergling per player): recorded
+  clicks and keys of one and of two players replay to the same hash, and a checkpoint is restored exactly.
+- `map_test::debug::debug_finds_the_first_difference_of_two_players` (a map that desyncs): the first
+  different tick is found with the minerals of both players.
+
+Checked by hand: a live model with the guide and a PC without OpenGL 3.3. Not verified: a real project and
+parity with the real game.
+
 ## Skill registry and multi-skill picker (2026-10-03)
 
 `cargo test -p eud-agent --lib` passes the registry parse/summary, legacy

@@ -340,6 +340,8 @@ beforeEach(() => {
         return undefined;
       case "git_state":
         return tauri.repoState;
+      case "game_play_state":
+        return { available: false, game: null };
       case "git_consent_set":
         tauri.repoState = {
           ...tauri.repoState,
@@ -2325,6 +2327,62 @@ describe("App notifications", () => {
     expect(
       screen.getByRole("button", { name: "Session B, 유휴" }),
     ).toHaveAttribute("aria-current", "page");
+  });
+});
+
+describe("App play window", () => {
+  const held = { state: "held", tick: 24, savedTick: null, end: null };
+
+  /** Answers these play commands for project "a", whose game is open and held by default. */
+  function mockPlay(
+    commands: Record<string, (args?: Record<string, unknown>) => unknown>,
+  ) {
+    const baseInvoke = tauri.invoke.getMockImplementation();
+    tauri.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "status") return { compiling: false, project: "Project", projectId: "a" };
+      if (command in commands) return commands[command](args);
+      if (command === "game_play_state") return { available: true, game: held };
+      return baseInvoke?.(command, args);
+    });
+  }
+
+  it("controls the game and follows the events of its project", async () => {
+    mockPlay({
+      game_play_control: () => ({ available: true, game: { ...held, tick: 25 } }),
+    });
+
+    render(<App />);
+    expect(await screen.findByText("틱 24")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "+1틱" }));
+    expect(await screen.findByText("틱 25")).toBeInTheDocument();
+    expect(tauri.invoke).toHaveBeenCalledWith("game_play_control", { action: "advance", ticks: 1 });
+
+    act(() => emit("game-play", { projectId: "b", view: { available: false, game: null } }));
+    expect(screen.getByText("틱 25")).toBeInTheDocument();
+    act(() => emit("game-play", { projectId: "a", view: { available: false, game: null } }));
+    expect(screen.queryByText("틱 25")).not.toBeInTheDocument();
+  });
+
+  it("drops the result of a step that the close replaced", async () => {
+    let finishStep!: (value: unknown) => void;
+    mockPlay({
+      game_play_control: (args) =>
+        args?.action === "close"
+          ? { available: true, game: null }
+          : new Promise((resolve) => {
+              finishStep = resolve;
+            }),
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "+100틱" }));
+
+    const bar = screen.getByRole("region", { name: "플레이 조작" });
+    fireEvent.click(within(bar).getByRole("button", { name: "게임 종료" }));
+    await waitFor(() => expect(bar).not.toBeInTheDocument());
+    await act(async () => finishStep({ available: true, game: held }));
+
+    expect(screen.queryByRole("region", { name: "플레이 조작" })).not.toBeInTheDocument();
   });
 });
 

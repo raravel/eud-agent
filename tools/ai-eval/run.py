@@ -10,10 +10,8 @@ import tempfile
 from datetime import datetime
 
 from cases import cases, GROUPS
-from prepare_runtime import prepare
 
 ROOT = Path(__file__).resolve().parents[2]
-CACHE = ROOT / "target" / "ai-eval-runtime"
 MODULE = "provider_runtime::contract_tests::eud_eval::"
 DEFAULT_MODEL = "gpt-6.3-astra"
 
@@ -22,12 +20,14 @@ def environment(model, needs_runtime):
     local = Path(os.environ["LOCALAPPDATA"]) / "eud-agent"
     config = json.loads((Path(os.environ["APPDATA"]) / "eud-agent/config.json").read_bytes())
     env = os.environ.copy()
-    env.update(EUD_MAPTEST_LOCAL_BASE=str(CACHE), EUD_AGENT_EUDDRAFT=config["euddraft_path"],
+    env.setdefault("EUD_MAPTEST_LOCAL_BASE", os.environ["LOCALAPPDATA"])
+    env.update(EUD_AGENT_EUDDRAFT=config["euddraft_path"],
                EUD_EVAL_GAME=env.get("STARCRAFT_PATH") or config.get("starcraft_path") or
                r"C:\Program Files (x86)\StarCraft")
     if needs_runtime:
-        prepare(CACHE, local / "maptest", Path(env.get("EUD_EVAL_RUNNER",
-                ROOT.parent / "sc4j-scr/scr-eud-runner/build/libs/eud-runner.jar")))
+        installs = (Path(env["EUD_MAPTEST_LOCAL_BASE"]) / "eud-agent/maptest").glob("*/.maptest-install.json")
+        if not any(installs):
+            raise SystemExit("앱의 설정 → 컴파일에서 맵 실행 테스트를 켜고 설치가 끝난 뒤 다시 실행하세요.")
     if model:
         auth = local / "providers/codex/home/auth.json"
         cli = env.get("EUD_CODEX_LIVE_EXECUTABLE") or config["providers"]["codex"].get("executableOverride")

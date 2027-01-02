@@ -18,11 +18,8 @@ class EvaluationTests(unittest.TestCase):
                 self.assertNotEqual(row["dat"]["before"], row["dat"]["after"])
             else:
                 self.assertNotEqual(row["initial"], row["solution"])
-                self.assertIn(".expect(", row["script"])
-                if row["id"].startswith("sync-"):
-                    self.assertIn("@players 2", row["script"])
-                    for player in [1, 2]:
-                        self.assertIn(f"t.expect(t.player({player}).deaths", row["script"])
+                self.assertIn("expect(", row["script"])
+                self.assertEqual(2 if row["id"].startswith("sync-") else 1, row["players"])
         self.assertEqual(rows[0]["dat"]["after"], 80 * 256)
 
     def test_no_credit_for_missing_evidence(self):
