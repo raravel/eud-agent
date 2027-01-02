@@ -1,98 +1,109 @@
 //! Map runtime tests (Windows only).
 //!
-//! A built map is played headless by `eud-runner`, the runner of the `raravel/sc4j-scr` fork, on the
-//! compatible SC4J runtime. Each verified release has its own directory under LocalAppData. While
+//! A built map is played headless by game clients (`game.rs`), one per human player, on the compatible
+//! SC4J runtime with the mod of `raravel/sc4j-scr-eud-agent`. The pinned engine and mod release are
+//! installed together in one directory under LocalAppData, named after both versions (`BUNDLE`). While
 //! the runtime is enabled and installed, `build_run` adds a short crash check (`runtime`) to a
-//! successful build and the model is offered `map_test_run`, which runs the project's tests: JavaScript
-//! (`tests/*.test.js`, run in the game's SC:R Enhanced script runtime) and the older `.mtest` scripts.
+//! successful build and the model is offered `map_test_run`, which runs the project's tests
+//! (`map_test/test_driver.rs`), and the tools `game_*`, which keep a game open.
 
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::{bail, Context};
+use futures_util::future::join_all;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
-use crate::bootstrap::process_tree::{run_process_tree, ProcessCancellation, ProcessEnd};
+use crate::bootstrap::process_tree::ProcessCancellation;
 use crate::bootstrap::{sha256_file, ProgressEmitter};
 use crate::config::DataDirs;
-mod updates;
+use crate::game::client::StartFailure;
+use crate::game::group::{cancellable, report, GameGroup, Limits};
+use crate::game::launch::{first_humans, human_slots, GameOptions};
+use crate::game::trace::{read_profile, start_profile, Trace};
 pub mod debug;
-pub use updates::start_updates;
-use updates::Release;
+pub mod test_driver;
+use test_driver::TestFiles;
 
-/// The SC4J engine release whose runtime (JDK and engine jars) runs the runner.
-pub const ENGINE_VERSION: &str = "0.1.9";
+/// The SC4J engine release whose runtime (JDK and engine jars) runs the clients.
+pub const ENGINE_VERSION: &str = "0.5.0";
 const ENGINE_URL: &str =
-    "https://github.com/fogofwarlabs/sc4j/releases/download/v0.1.9/SC4J-0.1.9.zip";
-const ENGINE_SHA256: &str = "b630981225b892014041acd61b52ed2f08557aab3a369c9a889b422dba40578e";
-const ENGINE_BYTES: u64 = 117_548_535;
-const ENGINE_ARCHIVE: &str = "SC4J-0.1.9.zip";
+    "https://github.com/fogofwarlabs/sc4j/releases/download/v0.5.0/SC4J-0.5.0-windows-x64.zip";
+const ENGINE_SHA256: &str = "c61ff9a221a64b4cd8ff171d788600bf8131718d2ed85403d9e857aeb0844b4e";
+const ENGINE_BYTES: u64 = 164_615_913;
+const ENGINE_ARCHIVE: &str = "SC4J-0.5.0-windows-x64.zip";
 /// The single top folder of the engine archive.
-const ENGINE_ROOT: &str = "SC4J-0.1.9";
-/// The parts of the engine distribution the runner needs: the JDK, the engine jars and the licence texts.
+const ENGINE_ROOT: &str = "SC4J-0.5.0";
+/// The parts of the engine distribution the clients need: the JDK, the engine jars and the licence texts.
 const ENGINE_KEPT: [&str; 5] = ["java/", "runtime/", "licenses/", "LICENSE", "NOTICE"];
 const MAX_ENGINE_FILES: usize = 4_000;
 const MAX_ENGINE_BYTES: u64 = 768 * 1024 * 1024;
 
-/// The fork release holding the SC:R mod and the runner built for [`ENGINE_VERSION`].
-pub const MOD_RELEASE: &str = "v0.1.10-eud.4";
+/// The release of `raravel/sc4j-scr-eud-agent` holding the SC:R mod built for [`ENGINE_VERSION`].
+pub const MOD_RELEASE: &str = "v0.1.0";
 
-/// A jar of [`MOD_RELEASE`], downloaded from the fork's release and put on the class path in this order.
+/// A jar of [`MOD_RELEASE`], downloaded from that release.
 struct ModJar {
     file: &'static str,
     sha256: &'static str,
     bytes: u64,
 }
 
-/// The SC:R mod, the runner, the SC:R Enhanced script runtime the JavaScript tests run in, and Rhino (MPL-2.0).
-const MOD_JARS: [ModJar; 4] = [
+/// The SC:R mod.
+const MOD_JARS: [ModJar; 1] = [
     ModJar {
-        file: "scr.jar",
-        sha256: "0e820a1a0be7cea5d5dae9d016b0417da5bbefce68f333cde7f23a235f4e616a",
-        bytes: 5_111_811,
-    },
-    ModJar {
-        file: "eud-runner.jar",
-        sha256: "9a04b051d4dfc3ed5cfbdefff35ce2752c0941254fa79ab41ecfc11e3879c673",
-        bytes: 160_342,
-    },
-    ModJar {
-        file: "scr-enhanced-script.jar",
-        sha256: "002ccc73d23d882236d81e373550155e78e3cccf6de75df28baea5e484b92c6a",
-        bytes: 523_969,
-    },
-    ModJar {
-        file: "rhino-1.8.1.jar",
-        sha256: "98a06d42bdd69da15bf9c2a7812b4cfe648ca9e64fe8baaeb502a32b0ed2c8ac",
-        bytes: 1_271_206,
+        file: "scr-eud-agent.jar",
+        sha256: "37e20304b45978aaac7bc661914eae8471ea0f6c2637a0c36aadeb56f0150299",
+        bytes: 6_250_308,
     },
 ];
 
 /// The install folder name: one immutable bundle per pinned engine and mod release.
-pub const BUNDLE: &str = "sc4j-0.1.9+scr-v0.1.10-eud.4";
+pub const BUNDLE: &str = "sc4j-0.5.0+scr-eud-agent-v0.1.0";
 const MARKER: &str = ".maptest-install.json";
-const RUNNER_MAIN: &str = "org.fogofwarlabs.sc4j.scr.eud.runner.RunnerMain";
+/// Windows refuses to rename a folder while another program has a file in it open. A virus scanner can read
+/// the extracted files for several seconds, longer than `memory::retry_transient` waits (2.5 s), so the
+/// rename of the finished install is tried for about 30 s.
+const PUBLISH_ATTEMPTS: u32 = 60;
+const PUBLISH_RETRY_DELAY: Duration = Duration::from_millis(500);
+/// The TypeScript declarations of the objects that test scripts use: the jar below the bundle folder and the
+/// entry in it.
+const DECLARATIONS: [(&str, &str); 3] = [
+    ("engine/runtime/lib/sc4j-engine-0.5.0.jar", "org/fogofwarlabs/sc4j/engine/app/control/control.d.ts"),
+    ("scr-eud-agent.jar", "org/fogofwarlabs/sc4j/scr/client/control/scr-control.d.ts"),
+    ("scr-eud-agent.jar", "io/github/raravel/screudagent/scr-eud-agent.d.ts"),
+];
 
 /// The frames of the crash check after a successful build (about 100 s of game time at the fastest speed).
 pub const CRASH_CHECK_FRAMES: u32 = 2400;
 /// The wall time one frame may take before the run counts as hung.
 pub const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
+/// The wall time a run may take beyond its time limit: for the start of the clients, a last tick that does
+/// not end, the report and the end of the clients.
+pub const RESPONSE_LIMIT: Duration = Duration::from_secs(40);
 /// The longest wall time of one run.
 pub const RUN_TIME_LIMIT: Duration = Duration::from_secs(120);
 /// A run is not started with less than this left of its tool call's budget.
 pub const MIN_RUN_TIME: Duration = Duration::from_secs(15);
-/// The JVM start, the installed data load and the report write around the simulation.
-const RUN_OVERHEAD: Duration = Duration::from_secs(25);
+/// The ticks before a test or a profile starts: in them the map runs the triggers that prepare it, and a
+/// debug map writes the header that locates its trace stack.
+const START_TICKS: u32 = 2;
 
 static AVAILABLE: AtomicBool = AtomicBool::new(false);
+/// Why map tests are off although they are enabled: the last install failed, or a client could not start for
+/// a reason that [`note_failure`] keeps.
+static PROBLEM: Mutex<Option<String>> = Mutex::new(None);
+/// Gets the changes of [`available`].
+static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
 
-/// Whether map tests are offered: enabled in Settings and installed (Windows only).
+/// Whether map tests are offered: enabled in Settings, installed and not known to fail (Windows only).
 pub fn available() -> bool {
     AVAILABLE.load(Ordering::Relaxed)
 }
@@ -103,18 +114,64 @@ pub fn refresh_availability(dirs: &DataDirs) -> bool {
         .load_config()
         .map(|config| config.map_test.enabled)
         .unwrap_or(false);
-    let ready = cfg!(windows) && enabled && installed(dirs).is_ok();
+    let ready = cfg!(windows) && enabled && PROBLEM.lock().is_none() && installed(dirs).is_ok();
     AVAILABLE.store(ready, Ordering::Relaxed);
     ready
 }
 
-/// The installed runtime: the java launcher and the class path of engine jars, mod and runner.
+/// Turns map tests off if a client failed because the computer has no OpenGL 3.3 or because the mod does not
+/// know the StarCraft build. They stay off until the app starts again or the user turns them on in Settings.
+pub fn note_failure(failure: &StartFailure) {
+    let problem = match failure.reason {
+        "no_graphics" => crate::tr!("map_test.no_graphics", error = failure.message),
+        "starcraft_version" => crate::tr!("map_test.starcraft_version", error = failure.message),
+        _ => return,
+    };
+    *PROBLEM.lock() = Some(problem);
+    AVAILABLE.store(false, Ordering::Relaxed);
+    if let Some(app) = APP.get().cloned() {
+        tauri::async_runtime::spawn(
+            async move { crate::game::play::announce_availability(&app).await },
+        );
+    }
+}
+
+/// The installed runtime: the java launcher, the engine and the mod.
 #[derive(Debug, Clone)]
 pub struct RuntimePaths {
     pub java: PathBuf,
-    pub classpath: String,
-    /// LWJGL's native libraries, which a `shot` loads to draw the screen.
-    pub natives: PathBuf,
+    /// The SC4J install folder.
+    pub engine: PathBuf,
+    /// The jar of the SC:R mod.
+    pub game: PathBuf,
+    /// The settings of the play window, kept between games and app versions.
+    pub play_settings: PathBuf,
+}
+
+impl RuntimePaths {
+    /// Writes the files of [`DECLARATIONS`] to `build/test/api/` of a project, where the model reads them. A
+    /// file that already has the size of its entry is not written again.
+    pub fn write_declarations(&self, project: &Path) {
+        let folder = project.join("build").join("test").join("api");
+        for (jar, entry) in DECLARATIONS {
+            let name = entry.rsplit('/').next().unwrap_or(entry);
+            if let Err(error) = self.write_declaration(jar, entry, &folder.join(name)) {
+                eprintln!("eud-agent: {name} could not be written: {error:#}");
+            }
+        }
+    }
+
+    fn write_declaration(&self, jar: &str, entry: &str, target: &Path) -> anyhow::Result<()> {
+        let root = self.engine.parent().context("the engine has no folder")?;
+        let mut jar = zip::ZipArchive::new(File::open(root.join(jar))?)?;
+        let mut entry = jar.by_name(entry)?;
+        if fs::metadata(target).is_ok_and(|metadata| metadata.len() == entry.size()) {
+            return Ok(());
+        }
+        fs::create_dir_all(target.parent().context("the declaration has no folder")?)?;
+        std::io::copy(&mut entry, &mut File::create(target)?)?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -165,11 +222,10 @@ fn require_plain_directory(path: &Path) -> anyhow::Result<()> {
 /// Validates the installed bundle without hashing it (the archive and jars were hashed when installed):
 /// the marker names this bundle's pins, and every listed file is a plain file of the listed size.
 pub fn installed(dirs: &DataDirs) -> anyhow::Result<RuntimePaths> {
-    let release = Release::active(dirs);
-    validate_runtime(&root_dir(dirs).join(release.bundle()), &release)
+    validate_runtime(&root_dir(dirs).join(BUNDLE), dirs)
 }
 
-fn validate_runtime(dir: &Path, release: &Release) -> anyhow::Result<RuntimePaths> {
+fn validate_runtime(dir: &Path, dirs: &DataDirs) -> anyhow::Result<RuntimePaths> {
     require_plain_directory(&dir)?;
     let marker_path = dir.join(MARKER);
     let metadata = fs::symlink_metadata(&marker_path).context("맵 테스트 설치 표식이 없습니다.")?;
@@ -178,9 +234,9 @@ fn validate_runtime(dir: &Path, release: &Release) -> anyhow::Result<RuntimePath
     }
     let marker: InstallMarker = serde_json::from_slice(&fs::read(&marker_path)?)
         .context("맵 테스트 설치 표식이 올바르지 않습니다.")?;
-    if marker.bundle != release.bundle()
-        || marker.engine_sha256 != release.files[0].sha256
-        || !marker.jar_sha256.iter().eq(release.files[1..].iter().map(|jar| &jar.sha256))
+    if marker.bundle != BUNDLE
+        || marker.engine_sha256 != ENGINE_SHA256
+        || !marker.jar_sha256.iter().eq(MOD_JARS.iter().map(|jar| jar.sha256))
     {
         bail!("맵 테스트 설치 표식의 버전이 맞지 않습니다.");
     }
@@ -201,18 +257,11 @@ fn validate_runtime(dir: &Path, release: &Release) -> anyhow::Result<RuntimePath
             bail!("맵 테스트 설치에 {required}이(가) 없습니다.");
         }
     }
-    let separator = if cfg!(windows) { ";" } else { ":" };
-    let classpath = std::iter::once(dir.join("engine/runtime/lib/*"))
-        .chain(MOD_JARS.iter().map(|jar| dir.join(jar.file)))
-        .collect::<Vec<_>>()
-        .iter()
-    .map(|path| path.to_string_lossy().into_owned())
-    .collect::<Vec<_>>()
-    .join(separator);
     Ok(RuntimePaths {
         java: dir.join(java),
-        classpath,
-        natives: dir.join("engine/runtime/lib/natives"),
+        engine: dir.join("engine"),
+        game: dir.join(MOD_JARS[0].file),
+        play_settings: dirs.app_local_data().join("game-settings.json"),
     })
 }
 
@@ -258,7 +307,7 @@ fn kept_engine_entry(name: &str) -> anyhow::Result<Option<String>> {
     Ok(kept.then(|| rest.to_string()))
 }
 
-fn extract_engine(archive_path: &Path, destination: &Path, engine: &str) -> anyhow::Result<Vec<InstalledFile>> {
+fn extract_engine(archive_path: &Path, destination: &Path) -> anyhow::Result<Vec<InstalledFile>> {
     let mut archive = zip::ZipArchive::new(File::open(archive_path)?)
         .context("엔진 배포 파일이 올바른 ZIP이 아닙니다.")?;
     if archive.is_empty() || archive.len() > MAX_ENGINE_FILES {
@@ -270,8 +319,7 @@ fn extract_engine(archive_path: &Path, destination: &Path, engine: &str) -> anyh
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index)?;
         let name = entry.name().to_owned();
-        let suffix = name.strip_prefix(&format!("SC4J-{engine}")).context("Unexpected engine archive root")?;
-        let Some(relative_name) = kept_engine_entry(&format!("{ENGINE_ROOT}{suffix}"))? else {
+        let Some(relative_name) = kept_engine_entry(&name)? else {
             continue;
         };
         let relative = safe_relative_path(&relative_name)?;
@@ -313,28 +361,26 @@ pub async fn ensure_installed(
     if !cfg!(windows) {
         bail!("맵 실행 테스트는 Windows에서만 쓸 수 있습니다.");
     }
-    let current = Release::active(dirs);
-    let latest = Release::latest().await?;
-    let release = if latest.key()? > current.key()? || installed(dirs).is_err() {
-        latest
-    } else {
-        current
-    };
     let root = root_dir(dirs);
     fs::create_dir_all(&root)?;
     require_plain_directory(&root)?;
-    let target = root.join(release.bundle());
-    if let Ok(runtime) = validate_runtime(&target, &release) {
-        if Release::active(dirs).bundle() != release.bundle() {
-            crate::memory::write_atomic_bytes(&root.join("active.json"), &serde_json::to_vec(&release)?)?;
-        }
+    let target = root.join(BUNDLE);
+    if let Ok(runtime) = validate_runtime(&target, dirs) {
+        remove_others(&root);
         return Ok(runtime);
     }
     let staging = root.join(format!(".staging-{}", uuid::Uuid::new_v4().simple()));
     fs::create_dir(&staging)?;
+    let mut downloads = vec![(ENGINE_URL.to_string(), ENGINE_ARCHIVE, ENGINE_SHA256, ENGINE_BYTES)];
+    for jar in &MOD_JARS {
+        let url = format!(
+            "https://github.com/raravel/sc4j-scr-eud-agent/releases/download/{MOD_RELEASE}/{}",
+            jar.file
+        );
+        downloads.push((url, jar.file, jar.sha256, jar.bytes));
+    }
     let result = async {
-        for (index, download) in release.files.iter().enumerate() {
-            let file = if index == 0 { ENGINE_ARCHIVE } else { MOD_JARS[index - 1].file };
+        for (index, (url, file, sha256, size)) in downloads.into_iter().enumerate() {
             let target = staging.join(file);
             // The engine archive takes 90% of the bar, each jar 2%.
             let stage = Stage {
@@ -344,43 +390,43 @@ pub async fn ensure_installed(
             };
             tokio::time::timeout(
                 Duration::from_secs(600),
-                crate::bootstrap::download_to_tmp(&release.url(index), &target, file, &stage),
+                crate::bootstrap::download_to_tmp(&url, &target, file, &stage),
             ).await.context("SC4J download timed out")??;
             let bytes = fs::metadata(&target)?.len();
-            if bytes != download.bytes {
+            if bytes != size {
                 bail!(
                     "{}의 크기가 고정값과 다릅니다 ({bytes} != {}).",
                     file,
-                    download.bytes
+                    size
                 );
             }
-            if !sha256_file(&target)?.eq_ignore_ascii_case(&download.sha256) {
+            if !sha256_file(&target)?.eq_ignore_ascii_case(sha256) {
                 bail!("{file} SHA-256 mismatch");
             }
         }
         emitter.emit("map_test_install", 98, "extract");
         let payload = staging.join("payload");
         let staged = staging.clone();
-        let candidate = release.clone();
+        let dirs_copy = dirs.clone();
         tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
             fs::create_dir(&payload)?;
-            let mut files = extract_engine(&staged.join(ENGINE_ARCHIVE), &payload.join("engine"), &candidate.engine)?;
-            for (jar, asset) in MOD_JARS.iter().zip(&candidate.files[1..]) {
+            let mut files = extract_engine(&staged.join(ENGINE_ARCHIVE), &payload.join("engine"))?;
+            for jar in &MOD_JARS {
                 fs::rename(staged.join(jar.file), payload.join(jar.file))?;
                 files.push(InstalledFile {
                     path: jar.file.to_string(),
-                    bytes: asset.bytes,
+                    bytes: jar.bytes,
                 });
             }
             files.sort_by(|left, right| left.path.cmp(&right.path));
             let marker = InstallMarker {
-                bundle: candidate.bundle(),
-                engine_sha256: candidate.files[0].sha256.clone(),
-                jar_sha256: candidate.files[1..].iter().map(|jar| jar.sha256.clone()).collect(),
+                bundle: BUNDLE.to_string(),
+                engine_sha256: ENGINE_SHA256.to_string(),
+                jar_sha256: MOD_JARS.iter().map(|jar| jar.sha256.to_string()).collect(),
                 files,
             };
             fs::write(payload.join(MARKER), serde_json::to_vec(&marker)?)?;
-            validate_runtime(&payload, &candidate)?;
+            validate_runtime(&payload, &dirs_copy)?;
             Ok(())
         })
         .await
@@ -388,17 +434,36 @@ pub async fn ensure_installed(
         if target.exists() {
             fs::remove_dir_all(&target).context("손상된 맵 테스트 설치를 지우지 못했습니다.")?;
         }
-        fs::rename(staging.join("payload"), &target).context("맵 테스트 설치를 게시하지 못했습니다.")?;
-        let runtime = validate_runtime(&target, &release)?;
-        crate::memory::write_atomic_bytes(&root.join("active.json"), &serde_json::to_vec(&release)?)?;
-        Ok(runtime)
+        let mut attempts = 1;
+        while let Err(error) = fs::rename(staging.join("payload"), &target) {
+            let held = error
+                .raw_os_error()
+                .is_some_and(|code| crate::memory::TRANSIENT_OS_ERRORS.contains(&code));
+            if !held || attempts == PUBLISH_ATTEMPTS {
+                return Err(error).context("맵 테스트 설치를 게시하지 못했습니다.");
+            }
+            attempts += 1;
+            tokio::time::sleep(PUBLISH_RETRY_DELAY).await;
+        }
+        validate_runtime(&target, dirs)
     }
     .await;
     let _ = fs::remove_dir_all(&staging);
     if result.is_ok() {
+        remove_others(&root);
         emitter.emit("map_test_install", 100, "done");
     }
     result
+}
+
+/// Deletes the bundles of other app versions and the staging folders of interrupted installs. Files that are
+/// in use stay until the next start of the app.
+fn remove_others(root: &Path) {
+    for entry in fs::read_dir(root).into_iter().flatten().flatten() {
+        if entry.file_name() != BUNDLE && require_plain_directory(&entry.path()).is_ok() {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 /// Maps a download's own 0..=100 onto its share of the install progress.
@@ -427,26 +492,30 @@ pub fn remove_installed(dirs: &DataDirs) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// One runner invocation.
+/// One run of a map.
 #[derive(Debug, Clone)]
 pub struct RunRequest<'a> {
     pub map: &'a Path,
+    /// The map it was built from.
+    pub source_map: Option<&'a Path>,
+    /// A test file, or the folder of a test for several players. Without it the map runs by itself.
     pub script: Option<&'a Path>,
+    /// The ticks of a run without a test.
     pub frames: Option<u32>,
+    /// The trace file of a debug build.
     pub epmap: Option<&'a Path>,
     pub profile: bool,
     pub time_limit: Duration,
-    /// Where a script's `shot` lines write their PNGs.
+    /// Where the screenshots of a test are written.
     pub shots_dir: Option<&'a Path>,
-    /// The humans of a run without a script (`--players`, 2..=8; the map's human slots cap it).
-    /// A script declares its own with `// @players`.
+    /// The humans of a run without a script (1..=8; the map's human slots cap it).
     pub players: Option<u8>,
     /// Where a multiplayer run writes the desync dump of each player at the first Sync mismatch.
     pub desync_dir: Option<&'a Path>,
 }
 
-/// Runs the runner and returns its report. `Err` only when the run could not happen at all
-/// (not installed, no StarCraft data, a usage error, a cancelled call); a map failure is a report.
+/// Plays a map and returns its report. `Err` only when the run could not happen at all
+/// (not installed, no StarCraft data, a cancelled call); a map failure or a failed start is a report.
 pub fn run(
     dirs: &DataDirs,
     request: &RunRequest<'_>,
@@ -464,84 +533,150 @@ fn run_inner(
     let runtime = installed(dirs).map_err(|error| {
         format!("맵 실행 테스트가 설치되어 있지 않습니다: {error}. 사용자가 설정 → 컴파일에서 맵 실행 테스트를 켜야 합니다.")
     })?;
-    let data = crate::map_context::resolve_starcraft_path(dirs)?;
-    let scratch = std::env::temp_dir().join(format!("eud-agent-maptest-{}", uuid::Uuid::new_v4().simple()));
-    fs::create_dir_all(&scratch).map_err(|error| format!("맵 테스트 임시 폴더를 만들지 못했습니다: {error}"))?;
-    let out = scratch.join("report.json");
-    let mut command = Command::new(&runtime.java);
-    if let Some(session) = debug {
-        let plan = session.prepare(&scratch).inspect_err(|_| {
-            let _ = fs::remove_dir_all(&scratch);
-        })?;
-        command.arg(format!("-Deud.debug={}", plan.display()));
+    let starcraft = crate::map_context::resolve_starcraft_path(dirs)?;
+    let slots = human_slots(request.map, request.source_map);
+    let files = match request.script.map(TestFiles::read).transpose() {
+        Ok(files) => files,
+        Err(error) => return Ok(test_error(&error)),
+    };
+    let humans = match &files {
+        Some(files) => match files.humans(&slots) {
+            Ok(humans) => humans,
+            Err(error) => return Ok(test_error(&error)),
+        },
+        None => debug
+            .and_then(|debug| debug.humans.clone())
+            .unwrap_or_else(|| first_humans(&slots, usize::from(request.players.unwrap_or(1)))),
+    };
+    let options = GameOptions {
+        map: request.map.to_path_buf(),
+        starcraft,
+        humans,
+        slots,
+        window: false,
+    };
+    let played = crate::game::block_on(cancellable(
+        async {
+            let run = async {
+                let group = GameGroup::start(&runtime, &options).await?;
+                let report = play(&group, request, files.as_ref(), debug).await;
+                group.close().await;
+                Ok(report)
+            };
+            tokio::time::timeout(request.time_limit + RESPONSE_LIMIT, run)
+                .await
+                .unwrap_or_else(|_| Err(StartFailure::other("게임이 응답하지 않아 닫았습니다.")))
+        },
+        cancellation,
+    ));
+    match played {
+        None => Err("맵 테스트가 취소되었습니다.".to_string()),
+        Some(Ok(report)) => Ok(report),
+        Some(Err(failure)) => {
+            note_failure(&failure);
+            Ok(json!({"runtime": skipped(failure.reason, Some(failure.message))}))
+        }
     }
-    command
-        .arg("-XX:-UsePerfData")
-        .arg("--enable-native-access=ALL-UNNAMED")
-        .arg(format!("-Dorg.lwjgl.librarypath={}", runtime.natives.display()))
-        .arg(format!("-Djava.io.tmpdir={}", scratch.display()))
-        .arg("-cp")
-        .arg(&runtime.classpath)
-        .arg(RUNNER_MAIN)
-        .arg("--data")
-        .arg(&data)
-        .arg("--map")
-        .arg(request.map)
-        .arg("--out")
-        .arg(&out)
-        .arg("--frame-timeout-ms")
-        .arg(FRAME_TIMEOUT.as_millis().to_string())
-        .arg("--time-limit-ms")
-        .arg(request.time_limit.as_millis().to_string());
-    if let Some(script) = request.script {
-        command.arg("--script").arg(script);
+}
+
+/// The report of a test that cannot be played as it is written.
+fn test_error(error: &str) -> Value {
+    json!({
+        "runtime": {"status": "skipped", "reason": "test_error"},
+        "script": {"status": "error", "error": error},
+    })
+}
+
+async fn play(
+    group: &GameGroup,
+    request: &RunRequest<'_>,
+    files: Option<&TestFiles>,
+    debug: Option<&debug::Session>,
+) -> Value {
+    let trace = request.epmap.and_then(Trace::read);
+    let limits = Limits {
+        time: request.time_limit,
+        tick: FRAME_TIMEOUT,
+    };
+    let first = &group.clients()[0];
+    let frames = request.frames.unwrap_or(CRASH_CHECK_FRAMES);
+    let mut ticks = frames;
+    if let Some(debug) = debug {
+        debug.start(group).await;
     }
-    if let Some(frames) = request.frames {
-        command.arg("--frames").arg(frames.to_string());
-    }
-    if let Some(epmap) = request.epmap {
-        command.arg("--epmap").arg(epmap);
+    if request.profile || files.is_some() {
+        let clients = group.clients().iter();
+        join_all(clients.map(|client| client.advance(START_TICKS, limits.time, limits.tick))).await;
+        ticks = ticks.saturating_sub(START_TICKS).max(1);
     }
     if request.profile {
-        command.arg("--profile");
+        start_profile(first, trace.as_ref()).await;
     }
-    if let Some(shots) = request.shots_dir {
-        command.arg("--shots-dir").arg(shots);
-    } else if debug.is_some() && request.script.is_some() {
-        command.arg("--shots-dir").arg(&scratch);
-    }
-    if let Some(players) = request.players.filter(|_| request.script.is_none()) {
-        command.arg("--players").arg(players.to_string());
-    }
-    if let Some(desync) = request.desync_dir {
-        command.arg("--desync-dir").arg(desync);
-    }
-    command.current_dir(&scratch);
-    let timeout = request.time_limit + FRAME_TIMEOUT + RUN_OVERHEAD;
-    let output = run_process_tree(command, timeout, cancellation);
-    let report = match output {
-        Err(error) => Err(format!("맵 테스트 러너를 실행하지 못했습니다: {error}")),
-        Ok(output) => match output.end {
-            ProcessEnd::Cancelled => Err("맵 테스트가 취소되었습니다.".to_string()),
-            ProcessEnd::TimedOut => Ok(json!({
-                "runtime": {"status": "timeout", "error": format!("러너가 {}초 안에 끝나지 않았습니다.", timeout.as_secs())}
-            })),
-            ProcessEnd::Exited(code) => match fs::read(&out) {
-                Ok(bytes) => serde_json::from_slice::<Value>(&bytes)
-                    .map_err(|error| format!("맵 테스트 결과를 읽지 못했습니다: {error}")),
-                Err(_) => {
-                    let stderr = output.stderr_lossy();
-                    let tail: String = stderr.chars().rev().take(1500).collect::<Vec<_>>().into_iter().rev().collect();
-                    Err(format!("맵 테스트 러너가 결과 없이 끝났습니다 (종료 코드 {code}): {tail}"))
-                }
-            },
-        },
+    let mut debugged = None;
+    let (ends, script) = match (files, debug) {
+        (Some(files), _) => {
+            let (ends, script) =
+                test_driver::play(group, files, limits, trace.as_ref(), request.shots_dir).await;
+            if let Some(debug) = debug {
+                debugged = Some(debug.recorded(group).await);
+            }
+            (ends, Some(script))
+        }
+        (None, Some(debug)) => {
+            let (ends, section) = debug.play(group, frames, limits, trace.as_ref()).await;
+            debugged = Some(section);
+            (ends, None)
+        }
+        (None, None) => (group.advance(ticks, limits, trace.as_ref()).await, None),
     };
-    if debug.is_some() {
-        debug::unregister(&scratch);
+    let mut report = report(group.humans(), &ends, files.is_none().then_some(frames));
+    if report["runtime"]["status"] == "desync" {
+        if let Some(folder) = request.desync_dir {
+            report["runtime"]["dumps"] = json!(group.take_desync_dumps(folder));
+        }
     }
-    let _ = fs::remove_dir_all(&scratch);
+    if let Some(script) = script {
+        if script["status"] == "incomplete" && report["runtime"]["status"] == "ok" {
+            report["runtime"]["stoppedBy"] = json!("time_limit");
+        }
+        report["script"] = script;
+        let console = test_console(group);
+        if !console.is_null() {
+            report["js"] = console;
+        }
+    }
+    if request.profile {
+        if let Some(profile) = read_profile(first, trace.as_ref()).await {
+            report["profile"] = profile;
+        }
+    }
+    if let Some(mut debugged) = debugged {
+        debugged["setup"] = json!(group.humans());
+        report["debug"] = debugged;
+    }
     report
+}
+
+/// The console lines of every client, or null without any.
+fn test_console(group: &GameGroup) -> Value {
+    let several = group.clients().len() > 1;
+    let mut lines = Vec::new();
+    let mut omitted = 0;
+    for (index, client) in group.clients().iter().enumerate() {
+        let (console, dropped) = client.take_console();
+        omitted += dropped;
+        for line in console {
+            let mut shown = json!(line);
+            if several {
+                shown["player"] = json!(index + 1);
+            }
+            lines.push(shown);
+        }
+    }
+    if lines.is_empty() {
+        return Value::Null;
+    }
+    json!({"log": lines, "omittedLines": omitted})
 }
 
 /// The `runtime` summary of a crash check for the `build_run` observation.
@@ -580,13 +715,16 @@ fn add_status_note(runtime: &mut Map<String, Value>) {
             "에뮬레이터가 지원하지 않는 기법입니다. 맵 버그가 아니므로 이 결과 때문에 코드를 바꾸지 마세요. 실제 게임 확인을 사용자에게 맡기세요.",
         ),
         Some("failed") => Some(
-            "맵이 에뮬레이터에서 실행 중 멈췄습니다. 같은 턴 안에서 원인을 고치세요. 위치가 필요하면 map_test_run {trace: true}로 실행 중이던 EPS 줄을 확인하세요.",
+            "맵이 에뮬레이터에서 실행 중 멈췄습니다. address가 있으면 EUD가 읽거나 쓴 잘못된 주소입니다. 같은 턴 안에서 원인을 고치세요. 위치가 필요하면 map_test_run {trace: true}로 실행 중이던 EPS 줄을 확인하세요.",
         ),
         Some("hang") => Some(
             "프레임 하나가 끝나지 않았습니다(트리거 무한 루프 의심). map_test_run {trace: true}로 멈춘 EPS 줄을 확인하고 고치세요.",
         ),
         Some("desync") => Some(
             "멀티플레이 디싱크입니다: 플레이어마다 게임 상태가 달라졌습니다. 실제 게임이면 이 프레임쯤 튕기거나 서로 다른 게임이 됩니다. 로컬 플레이어 조건(getuserplayerid(), IsUserCP()) 안에서 공유 상태(유닛, 자원, 데스, 스위치, 공유 변수, eprintf/CreateUnit 등)를 바꾸는 코드를 찾아 고치세요. dumps의 덤프 파일에 플레이어별 상태가 있습니다.",
+        ),
+        Some("skipped") => Some(
+            "맵을 실행하지 못했거나 실행이 중간에 끊겼습니다(reason). 맵이 통과한 것도 실패한 것도 아니므로 이 결과 때문에 맵 코드를 바꾸지 마세요.",
         ),
         _ => None,
     };
@@ -617,6 +755,17 @@ pub fn test_report_for_model(path: &str, report: &Value) -> Value {
         "inconclusive" => "inconclusive",
         _ => "error",
     };
+    let runtime_status = report.pointer("/runtime/status").and_then(Value::as_str);
+    let result = match runtime_status {
+        Some("failed" | "hang" | "desync") => "failed",
+        Some("unsupported") => "inconclusive",
+        Some("skipped")
+            if matches!(status.as_str(), "passed" | "incomplete") || script.is_null() =>
+        {
+            "not_run"
+        }
+        _ => result,
+    };
     out.insert("result".to_string(), Value::String(result.to_string()));
     out.insert("scriptStatus".to_string(), Value::String(status));
     let mut runtime = report
@@ -626,12 +775,6 @@ pub fn test_report_for_model(path: &str, report: &Value) -> Value {
         .unwrap_or_default();
     add_status_note(&mut runtime);
     out.insert("runtime".to_string(), Value::Object(runtime));
-    if let Some(problems) = script.get("problems").and_then(Value::as_array) {
-        out.insert(
-            "problems".to_string(),
-            Value::Array(problems.iter().take(50).cloned().collect()),
-        );
-    }
     if let Some(expects) = script.get("expects").and_then(Value::as_array) {
         let bounded: Vec<Value> = expects
             .iter()
@@ -651,7 +794,7 @@ pub fn test_report_for_model(path: &str, report: &Value) -> Value {
             out.insert("omittedExpects".to_string(), json!(expects.len() - 100));
         }
     }
-    for key in ["error", "scriptErrors", "stoppedAt", "noTest"] {
+    for key in ["error", "noChecks"] {
         copy_field(&script, &mut out, key);
     }
     for key in [
@@ -662,7 +805,6 @@ pub fn test_report_for_model(path: &str, report: &Value) -> Value {
         "playerScreens",
         "units",
         "profile",
-        "readError",
     ] {
         copy_field(report, &mut out, key);
     }
@@ -680,7 +822,7 @@ const JS_LOG_LINES: usize = 30;
 /// The longest log message shown, in characters.
 const JS_LOG_MESSAGE_CHARS: usize = 300;
 
-/// The newest lines of a JavaScript test's log (`log.*` and the script errors), or `None` without any.
+/// The newest lines of a JavaScript test's log (`console.*` and the script errors), or `None` without any.
 fn js_log_for_model(report: &Value) -> Option<Value> {
     let lines = report.get("js")?.get("log")?.as_array()?;
     if lines.is_empty() {
@@ -768,7 +910,8 @@ pub struct MapTestSettingsView {
     pub enabled: bool,
     pub installed: bool,
     pub installing: bool,
-    pub outdated: bool,
+    /// Why the installed tests cannot run, or why the download failed.
+    pub problem: Option<String>,
     pub bundle: String,
     pub download_bytes: u64,
 }
@@ -778,17 +921,52 @@ fn settings_view(dirs: &DataDirs) -> MapTestSettingsView {
         .load_config()
         .map(|config| config.map_test.enabled)
         .unwrap_or(false);
-    let release = Release::active(dirs);
-    let installed = validate_runtime(&root_dir(dirs).join(release.bundle()), &release).is_ok();
+    let installed = installed(dirs).is_ok();
     MapTestSettingsView {
         supported: cfg!(windows),
         enabled,
         installed,
         installing: INSTALLING.load(Ordering::Relaxed),
-        outdated: enabled && (updates::FAILED.load(Ordering::Acquire) || !installed),
-        bundle: release.bundle(),
-        download_bytes: release.files.iter().map(|asset| asset.bytes).sum(),
+        problem: PROBLEM.lock().clone().filter(|_| enabled),
+        bundle: BUNDLE.to_string(),
+        download_bytes: ENGINE_BYTES + MOD_JARS.iter().map(|jar| jar.bytes).sum::<u64>(),
     }
+}
+
+/// Installs the files of this app version if they are missing, and offers map tests.
+async fn install(dirs: &DataDirs, app: &tauri::AppHandle) -> Result<(), String> {
+    if INSTALLING.swap(true, Ordering::AcqRel) {
+        return Err(crate::tr!("map_test.install_running"));
+    }
+    *PROBLEM.lock() = None;
+    let result = ensure_installed(dirs, &crate::bootstrap::TauriEmitter(app.clone()))
+        .await
+        .map(|_| ())
+        .map_err(|error| crate::tr!("map_test.install_failed", error = format!("{error:#}")));
+    *PROBLEM.lock() = result.as_ref().err().cloned();
+    refresh_availability(dirs);
+    INSTALLING.store(false, Ordering::Release);
+    crate::game::play::announce_availability(app).await;
+    result
+}
+
+/// Called at the start of the app: deletes old run folders, and installs the files of this app version in the
+/// background if map tests are enabled.
+pub fn start_install(app: tauri::AppHandle, dirs: DataDirs) {
+    let _ = APP.set(app.clone());
+    std::thread::spawn(crate::game::group::remove_old_folders);
+    if !cfg!(windows)
+        || !dirs
+            .load_config()
+            .is_ok_and(|config| config.map_test.enabled)
+    {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = install(&dirs, &app).await {
+            eprintln!("eud-agent: {error}");
+        }
+    });
 }
 
 fn save_enabled(dirs: &DataDirs, enabled: bool) -> Result<(), String> {
@@ -823,26 +1001,29 @@ pub async fn map_test_settings_save(
     }
     save_enabled(&dirs, enabled)?;
     if enabled {
-        updates::update(&dirs, app).await?;
+        install(&dirs, &app).await?;
     }
-    tauri::async_runtime::spawn_blocking(move || {
+    let view = tauri::async_runtime::spawn_blocking(move || {
         refresh_availability(&dirs);
         Ok(settings_view(&dirs))
     })
     .await
-    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())?;
+    crate::game::play::announce_availability(&app).await;
+    view
 }
 
 /// Turns map tests off and deletes the downloaded runtime.
 #[tauri::command]
 pub async fn map_test_remove(
+    app: tauri::AppHandle,
     state: tauri::State<'_, crate::ipc::AppManaged>,
 ) -> Result<MapTestSettingsView, String> {
     if INSTALLING.load(Ordering::Acquire) {
         return Err(crate::tr!("map_test.install_running").to_string());
     }
     let dirs = state.dirs().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let view = tauri::async_runtime::spawn_blocking(move || {
         save_enabled(&dirs, false)?;
         refresh_availability(&dirs);
         remove_installed(&dirs)
@@ -850,11 +1031,13 @@ pub async fn map_test_remove(
         Ok(settings_view(&dirs))
     })
     .await
-    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())?;
+    crate::game::play::announce_availability(&app).await;
+    view
 }
 
 /// The report of a run without a script: `passed` when the map ran (to the end or the time limit), `inconclusive`
-/// on an unsupported technique, `failed` otherwise.
+/// on an unsupported technique, `not_run` when it did not start, `failed` otherwise.
 pub fn plain_report_for_model(report: &Value) -> Value {
     let mut runtime = report
         .get("runtime")
@@ -864,6 +1047,7 @@ pub fn plain_report_for_model(report: &Value) -> Value {
     let result = match runtime.get("status").and_then(Value::as_str) {
         Some("ok") => "passed",
         Some("unsupported") => "inconclusive",
+        Some("skipped") => "not_run",
         _ => "failed",
     };
     add_status_note(&mut runtime);
@@ -879,7 +1063,6 @@ pub fn plain_report_for_model(report: &Value) -> Value {
         "playerScreens",
         "units",
         "profile",
-        "readError",
     ] {
         copy_field(report, &mut out, key);
     }
@@ -896,7 +1079,7 @@ mod tests {
         fn emit(&self, _stage: &str, _pct: u8, _detail: &str) {}
     }
 
-    /// Downloads the pinned bundle (about 117 MB) and validates it. Rerun after bumping a pin:
+    /// Downloads the pinned bundle (about 171 MB) and validates it. Rerun after bumping a pin:
     /// `cargo test --lib -- --ignored map_test::tests::the_pinned_bundle_installs`. It installs below a
     /// temporary folder, or below `EUD_MAPTEST_LOCAL_BASE` (a `%LOCALAPPDATA%`-like base) when set.
     #[test]
@@ -913,23 +1096,28 @@ mod tests {
             .unwrap();
         assert!(runtime.java.is_file());
         assert!(installed(&dirs).is_ok());
+        runtime.write_declarations(&temporary);
+        for (_, entry) in DECLARATIONS {
+            let name = entry.rsplit('/').next().unwrap();
+            assert!(temporary.join("build/test/api").join(name).is_file(), "{name}");
+        }
         let _ = fs::remove_dir_all(&temporary);
     }
 
     #[test]
     fn engine_entries_keep_only_the_runtime_parts() {
-        assert_eq!(kept_engine_entry("SC4J-0.1.9/").unwrap(), None);
+        assert_eq!(kept_engine_entry("SC4J-0.5.0/").unwrap(), None);
         assert_eq!(
-            kept_engine_entry("SC4J-0.1.9/java/bin/java.exe").unwrap().as_deref(),
+            kept_engine_entry("SC4J-0.5.0/java/bin/java.exe").unwrap().as_deref(),
             Some("java/bin/java.exe")
         );
         assert_eq!(
-            kept_engine_entry("SC4J-0.1.9/runtime/lib/sc4j-engine-0.1.9.jar").unwrap().as_deref(),
-            Some("runtime/lib/sc4j-engine-0.1.9.jar")
+            kept_engine_entry("SC4J-0.5.0/runtime/lib/sc4j-engine-0.5.0.jar").unwrap().as_deref(),
+            Some("runtime/lib/sc4j-engine-0.5.0.jar")
         );
-        assert_eq!(kept_engine_entry("SC4J-0.1.9/LICENSE").unwrap().as_deref(), Some("LICENSE"));
-        assert_eq!(kept_engine_entry("SC4J-0.1.9/launcher/lib/a.jar").unwrap(), None);
-        assert_eq!(kept_engine_entry("SC4J-0.1.9/SC4J.exe").unwrap(), None);
+        assert_eq!(kept_engine_entry("SC4J-0.5.0/LICENSE").unwrap().as_deref(), Some("LICENSE"));
+        assert_eq!(kept_engine_entry("SC4J-0.5.0/launcher/lib/a.jar").unwrap(), None);
+        assert_eq!(kept_engine_entry("SC4J-0.5.0/SC4J.exe").unwrap(), None);
         assert!(kept_engine_entry("other/java/bin/java.exe").is_err());
     }
 
@@ -939,6 +1127,66 @@ mod tests {
         for bad in ["../x", "/x", "C:/x", "a\\b", "a/./b", "a/b.", "a/b?", ""] {
             assert!(safe_relative_path(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_new_bundle_replaces_those_of_earlier_versions() {
+        let base = tempfile::tempdir().unwrap();
+        let dirs = DataDirs::from_bases(&base.path().join("roaming"), &base.path().join("local"));
+        let earlier = root_dir(&dirs).join("sc4j-0.1.9+scr-v0.1.10-eud.4");
+        let current = root_dir(&dirs).join(BUNDLE);
+        for folder in [&earlier, &current] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        remove_others(&root_dir(&dirs));
+        assert!(!earlier.exists() && current.exists());
+    }
+
+    /// Plays a map in the installed engine and prints the report:
+    /// `cargo test --lib -- --ignored --nocapture map_test::tests::a_map_plays_in_the_installed_engine`.
+    /// `EUD_MAPTEST_LOCAL_BASE` is a `%LOCALAPPDATA%`-like base with the install, `EUD_MAPTEST_MAP` the map and
+    /// `EUD_MAPTEST_SOURCE` the map it was built from. `EUD_MAPTEST_SCRIPT` is an optional test;
+    /// `EUD_MAPTEST_PLAYERS` is the number of players of a run without a test.
+    #[test]
+    #[ignore = "needs the installed engine, StarCraft and a map"]
+    fn a_map_plays_in_the_installed_engine() {
+        let path = |name: &str| std::env::var_os(name).map(PathBuf::from);
+        let roaming = tempfile::tempdir().unwrap();
+        let dirs = DataDirs::from_bases(roaming.path(), &path("EUD_MAPTEST_LOCAL_BASE").unwrap());
+        let map = path("EUD_MAPTEST_MAP").unwrap();
+        let script = path("EUD_MAPTEST_SCRIPT");
+        let epmap = PathBuf::from(format!("{}.epmap", map.display()));
+        let report = run(
+            &dirs,
+            &RunRequest {
+                map: &map,
+                source_map: path("EUD_MAPTEST_SOURCE").as_deref(),
+                script: script.as_deref(),
+                frames: None,
+                epmap: epmap.is_file().then_some(epmap.as_path()),
+                profile: epmap.is_file(),
+                time_limit: RUN_TIME_LIMIT,
+                shots_dir: Some(roaming.path()),
+                players: std::env::var("EUD_MAPTEST_PLAYERS")
+                    .ok()
+                    .and_then(|players| players.parse().ok()),
+                desync_dir: Some(roaming.path()),
+            },
+            None,
+        )
+        .unwrap();
+        println!("{report:#}");
+        assert_ne!(report["runtime"]["status"], "skipped");
+    }
+
+    #[test]
+    fn a_test_cut_off_by_a_closed_client_did_not_run() {
+        let report = |status: &str| {
+            let report = json!({"runtime": {"status": status}, "script": {"status": "incomplete", "expects": []}});
+            test_report_for_model("tests/a.test.js", &report)["result"].clone()
+        };
+        assert_eq!(report("skipped"), "not_run");
+        assert_eq!(report("ok"), "failed");
     }
 
     #[test]
@@ -1006,14 +1254,16 @@ mod tests {
     }
 
     #[test]
-    fn script_problems_make_an_error_result() {
-        let report = json!({
-            "runtime": {"status": "skipped", "reason": "script_error"},
-            "script": {"status": "error", "problems": [{"line": 2, "code": "unknown_key", "detail": "X", "usage": "key NAME [FRAMES]"}]}
-        });
-        let bounded = test_report_for_model("tests/a.mtest", &report);
+    fn a_test_that_did_not_start_is_neither_passed_nor_failed() {
+        let report = json!({"runtime": {"status": "skipped", "reason": "runner_error"}});
+        assert_eq!(
+            test_report_for_model("tests/a.test.js", &report)["result"],
+            "not_run"
+        );
+        assert_eq!(plain_report_for_model(&report)["result"], "not_run");
+        let bounded = test_report_for_model("tests/a.test.js", &test_error("old"));
         assert_eq!(bounded["result"], "error");
-        assert_eq!(bounded["problems"][0]["code"], "unknown_key");
+        assert_eq!(bounded["error"], "old");
     }
 
     #[test]
@@ -1023,14 +1273,11 @@ mod tests {
             .collect();
         let report = json!({
             "runtime": {"status": "ok", "stoppedBy": "time_limit"},
-            "script": {"status": "incomplete", "expects": [], "scriptErrors": 1,
-                       "stoppedAt": {"line": 7, "step": "yield t.wait(100000);"}},
-            "js": {"status": "errors", "errors": 1, "log": lines, "omittedLines": 2}
+            "script": {"status": "incomplete", "expects": []},
+            "js": {"log": lines, "omittedLines": 2}
         });
         let bounded = test_report_for_model("tests/a.test.js", &report);
         assert_eq!(bounded["result"], "failed");
-        assert_eq!(bounded["stoppedAt"]["line"], 7);
-        assert_eq!(bounded["scriptErrors"], 1);
         let log = bounded["jsLog"]["lines"].as_array().unwrap();
         assert_eq!(log.len(), JS_LOG_LINES);
         assert_eq!(log.last().unwrap()["message"], "line 39");

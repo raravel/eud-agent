@@ -1,4 +1,4 @@
-//! Process-tree runner used by managed Python tooling and euddraft.
+//! Process-tree runner used by managed Python tooling, euddraft and the game clients.
 //!
 //! Windows children are created suspended, assigned to a non-breakaway Job Object
 //! configured with kill-on-close, and resumed only after stdout/stderr drainers are
@@ -7,7 +7,7 @@
 //! is signalled as one unit on timeout, cancellation, and root exit.
 
 use std::fs::File;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -174,6 +174,87 @@ pub fn run_process_tree(
     })
 }
 
+/// A running process tree started by [`spawn_process_tree`]. Dropping it ends the tree.
+pub struct ProcessTree {
+    guard: platform::ProcessTreeGuard,
+    exit: tokio::sync::watch::Receiver<Option<u32>>,
+}
+
+impl ProcessTree {
+    /// The exit code of the root process, or `None` while it runs.
+    pub fn exit_code(&self) -> Option<u32> {
+        *self.exit.borrow()
+    }
+
+    /// Waits for the root process to end and returns its exit code.
+    pub async fn wait(&self) -> u32 {
+        let mut exit = self.exit.clone();
+        let code = exit.wait_for(Option::is_some).await;
+        code.ok().and_then(|code| *code).unwrap_or(1)
+    }
+
+    /// Ends every process of the tree.
+    pub fn kill(&self) {
+        self.guard.terminate(1);
+    }
+}
+
+/// Starts a command that keeps running and passes each line of its stdout and stderr to
+/// `on_line`, called from two threads. The output is read until the pipes close.
+///
+/// On Windows the child and every descendant are held by one kill-on-close Job
+/// Object.
+pub fn spawn_process_tree(
+    mut command: Command,
+    on_line: impl Fn(&str) + Send + Sync + 'static,
+) -> Result<ProcessTree, String> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    platform::configure_suspended(&mut command);
+    let mut child = command
+        .spawn()
+        .map_err(|error| crate::tr!("project.process_start_failed", error = error))?;
+    let guard = platform::ProcessTreeGuard::attach(&child).inspect_err(|_| {
+        let _ = child.kill();
+        let _ = child.wait();
+    })?;
+    let on_line: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(on_line);
+    if let Some(stdout) = child.stdout.take() {
+        read_lines(platform::pipe_file(stdout), Arc::clone(&on_line));
+    }
+    if let Some(stderr) = child.stderr.take() {
+        read_lines(platform::pipe_file(stderr), on_line);
+    }
+    if let Err(error) = guard.resume() {
+        guard.terminate(1);
+        let _ = child.wait();
+        return Err(error);
+    }
+    let (sender, exit) = tokio::sync::watch::channel(None);
+    thread::spawn(move || {
+        let code = child
+            .wait()
+            .map_err(|error| error.to_string())
+            .and_then(|status| platform::raw_exit_code(&child, status))
+            .unwrap_or(1);
+        let _ = sender.send(Some(code));
+    });
+    Ok(ProcessTree { guard, exit })
+}
+
+fn read_lines(pipe: File, on_line: Arc<dyn Fn(&str) + Send + Sync>) {
+    thread::spawn(move || {
+        let mut reader = BufReader::new(pipe);
+        let mut line = Vec::new();
+        while matches!(reader.read_until(b'\n', &mut line), Ok(read) if read > 0) {
+            on_line(String::from_utf8_lossy(&line).trim_end_matches(['\r', '\n']));
+            line.clear();
+        }
+    });
+}
+
 /// One output pipe read on its own thread into a shared buffer, so the bytes
 /// read so far survive a read that never ends.
 struct Drain {
@@ -290,6 +371,11 @@ mod platform {
         job: HANDLE,
         primary_thread: HANDLE,
     }
+
+    // SAFETY: both handles belong to the process, not to a thread, and the calls made with them
+    // may come from any thread.
+    unsafe impl Send for ProcessTreeGuard {}
+    unsafe impl Sync for ProcessTreeGuard {}
 
     impl ProcessTreeGuard {
         pub(super) fn attach(child: &Child) -> Result<Self, String> {
@@ -466,6 +552,40 @@ mod tests {
         let mut command = Command::new("cmd.exe");
         command.args(["/D", "/S", "/C", script]);
         command
+    }
+
+    #[test]
+    fn a_running_tree_reports_its_lines_and_its_exit() {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&lines);
+        let tree = spawn_process_tree(command("echo one& echo two 1>&2& exit /B 7"), move |line| {
+            sink.lock().unwrap().push(line.trim_end().to_string());
+        })
+        .unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        assert_eq!(runtime.block_on(tree.wait()), 7);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while lines.lock().unwrap().len() < 2 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let mut lines = lines.lock().unwrap().clone();
+        lines.sort();
+        assert_eq!(lines, ["one", "two"]);
+    }
+
+    #[test]
+    fn a_running_tree_ends_when_it_is_dropped() {
+        let tree = spawn_process_tree(command("ping -n 30 127.0.0.1 >nul"), |_| {}).unwrap();
+        assert_eq!(tree.exit_code(), None);
+        let mut exit = tree.exit.clone();
+        drop(tree);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), exit.wait_for(Option::is_some))
+                .await
+                .expect("the tree ends")
+                .unwrap();
+        });
     }
 
     #[test]

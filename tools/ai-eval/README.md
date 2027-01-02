@@ -33,11 +33,9 @@ python -B tools/ai-eval/run.py --live dat-marine-hp --model gpt-6.3-astra
 - `STARCRAFT_PATH` 또는 앱 설정의 설치 위치를 사용한다. 맵은 두 사람용 64×64로
   생성하며 원본 프로젝트를 열지 않는다. 프로젝트와 빌드 배포 경로는 임시 폴더로
   한정한다. 앱의 Codex 프로필과 샌드박스를 사용하므로 새 대화 기록은 남을 수 있다.
-- 설치된 SC4J 엔진과 지정 JAR을 `target/ai-eval-runtime`에 준비한다. 이전 러너가 설치된 경우
-  `EUD_EVAL_RUNNER`에 검증된 eud-runner.jar 경로를 지정한다. 기본 후보는
-  `../sc4j-scr/scr-eud-runner/build/libs/eud-runner.jar`이다. 버전은 `prepare_runtime.py`에 고정한다.
-  이 버전의 배포본이 없으면 sc4j-scr 커밋 `fab46b55`의 별도 작업 폴더에서
-  `./gradlew --offline :scr-eud-runner:jar`로 빌드한 JAR을 지정할 수 있다.
+- 앱의 설정 → 컴파일 → 맵 실행 테스트가 `%LOCALAPPDATA%\eud-agent\maptest`에 설치한 번들을 쓴다.
+  다른 번들을 쓰려면 `EUD_MAPTEST_LOCAL_BASE`에 `eud-agent\maptest`가 들어 있는 폴더를 지정한다.
+  번들 버전은 `src-tauri/src/map_test.rs`에 고정한다.
 - 실전은 앱의 Codex 프로덕션 어댑터, ProviderRuntime, EUD MCP 도구와 기본 지침을 쓰는
   단일 foreground 요청이다. 패널, 이전 세션 기억, 후속 추천 및 상태 컴파일은 평가하지 않는다.
   비용, 내부 재시도 등 알 수 없는 수치를 추정하지 않는다. tools는 MCP 완료 기록 범위다.

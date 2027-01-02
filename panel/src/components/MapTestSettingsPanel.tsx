@@ -134,30 +134,17 @@ export function MapTestSettingsPanel({
           {t("settings.mapTest.unsupported")}
         </p>
       )}
-      {state?.supported && !state.outdated && !state.installing && (
+      {state?.supported && !state.installing && (
         <p className="mt-2 text-xs leading-5 text-muted-foreground">
           {state.installed
             ? t("settings.mapTest.installed", { bundle: state.bundle })
             : t("settings.mapTest.notInstalled", { size: megabytes })}
         </p>
       )}
-      {state?.supported && state.outdated && !state.installing && (
-        <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
-          <p className="min-w-0 text-xs leading-5 text-foreground">
-            {t("settings.mapTest.outdated", {
-              bundle: state.bundle,
-              size: megabytes,
-            })}
-          </p>
-          <Button
-            type="button"
-            className="min-h-11"
-            disabled={busy}
-            onClick={() => void run("save", () => actions.save(true))}
-          >
-            {t("settings.mapTest.update")}
-          </Button>
-        </div>
+      {state?.problem && (
+        <p role="alert" className="mt-2 text-xs leading-5 text-destructive">
+          {state.problem}
+        </p>
       )}
       {state?.installing && progress === null && (
         <p role="status" className="mt-2 text-xs text-muted-foreground">
@@ -186,7 +173,7 @@ export function MapTestSettingsPanel({
           </Button>
         </div>
       )}
-      {error && (
+      {error && error !== state?.problem && (
         <p role="alert" className="mt-2 text-xs leading-5 text-destructive">
           {error}
         </p>

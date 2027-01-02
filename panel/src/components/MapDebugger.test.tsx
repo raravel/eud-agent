@@ -8,7 +8,7 @@ vi.mock("@/lib/transport", () => ({ invoke: vi.fn() }));
 const sample = { frame: 300, units: 12, hash: "ab", memory: {} };
 const report = { runtime: { status: "ok" }, debug: {
   timeline: [sample, { ...sample, frame: 600 }], checkpoint: sample, rewound: sample,
-  baseline: sample, branches: [{ ...sample, key: 65 }], lines: [],
+  baseline: sample, branches: [{ ...sample, key: 65 }],
 } };
 
 describe("MapDebugger", () => {
@@ -26,24 +26,16 @@ describe("MapDebugger", () => {
     })));
   });
 
-  it("steps a paused test and shows its scope", async () => {
-    let finish!: (value: unknown) => void;
-    const pending = new Promise(resolve => { finish = resolve; });
-    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
-      if (cmd === "map_debug_run") return pending;
-      if ((args as { action: string }).action === "poll") return {
-        file: "a.test.js", id: 5, line: 3, locals: { score: 5 }, frame: 4, stack: ["test:3"],
-      };
-      finish(report);
-      return null;
-    });
+  it("records the inputs of a test", async () => {
+    vi.mocked(invoke).mockResolvedValue({ ...report, debug: { ...report.debug, recorded: true, inputCount: 4 } });
     render(<MapDebugger />);
     fireEvent.click(screen.getByText("맵 디버거"));
     fireEvent.change(screen.getByRole("combobox"), { target: { value: "script" } });
     fireEvent.change(screen.getByPlaceholderText("tests/main.test.js"), { target: { value: "tests/a.test.js" } });
-    fireEvent.click(screen.getByText("첫 줄에서 중단"));
-    expect(await screen.findByText(/"score": 5/)).toBeInTheDocument();
-    fireEvent.click(screen.getByText("한 줄 실행"));
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("map_debug_control", { action: "step", id: 5 }));
+    fireEvent.click(screen.getByText("실행"));
+    expect(await screen.findByText(/저장한 입력 수 4/)).toBeInTheDocument();
+    expect(invoke).toHaveBeenLastCalledWith("map_debug_run", expect.objectContaining({
+      script: "tests/a.test.js", options: { memory: [], record: true, replay: false },
+    }));
   });
 });

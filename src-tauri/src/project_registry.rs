@@ -82,6 +82,8 @@ pub struct ProjectHandle {
     pending_open_session: Mutex<Option<String>>,
     /// Whether the next Map window bootstrap opens the properties dialog.
     pending_open_properties: Mutex<bool>,
+    /// The play window of the project.
+    play: crate::game::play::PlaySlot,
 }
 
 impl ProjectHandle {
@@ -98,6 +100,7 @@ impl ProjectHandle {
             recovery: Mutex::new(None),
             pending_open_session: Mutex::new(None),
             pending_open_properties: Mutex::new(false),
+            play: crate::game::play::PlaySlot::default(),
         }
     }
 
@@ -196,12 +199,21 @@ impl ProjectHandle {
         &self.pending_open_properties
     }
 
+    pub(crate) fn play(&self) -> &crate::game::play::PlaySlot {
+        &self.play
+    }
+
+    pub(crate) fn dirs(&self) -> &DataDirs {
+        &self.dirs
+    }
+
     /// Mark the project closed and drop the runtime state it owns.
     fn mark_closed(&self) {
         self.closed.store(true, Ordering::SeqCst);
         *self.pending_open_session.lock() = None;
         *self.pending_open_properties.lock() = false;
         *self.recovery.lock() = None;
+        self.play.clear();
         if let Some(runtime) = self.runtime.get() {
             runtime.clear();
         }

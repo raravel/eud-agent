@@ -220,8 +220,6 @@
     "notInstalled": "Turning this on downloads about {{size}} MB of runtime files.",
     "downloading": "Downloading the map runtime test files",
     "downloadingPct": "Downloading… {{pct}}%",
-    "remove": "Delete downloaded files",
-    "outdated": "Automatic update failed. The app will retry on startup and use the installed version if available.",
-    "update": "Retry"
+    "remove": "Delete downloaded files"
   }
 }

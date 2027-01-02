@@ -33,3 +33,48 @@ map_test.install_failed:
 map_test.remove_failed:
   ko: "맵 실행 테스트 파일을 지우지 못했습니다. 실행 중인 테스트가 끝난 뒤 다시 시도하세요: %{error}"
   en: "Could not delete the map runtime test files. Try again after the running test finishes: %{error}"
+map_test.no_graphics:
+  ko: "그래픽 카드가 OpenGL 3.3을 지원하지 않아 맵을 실행할 수 없습니다: %{error}"
+  en: "Maps cannot run because the graphics card does not support OpenGL 3.3: %{error}"
+map_test.starcraft_version:
+  ko: "설치된 스타크래프트로 맵을 실행할 수 없습니다: %{error}"
+  en: "Maps cannot run with the installed StarCraft: %{error}"
+game.play_open_already:
+  ko: 게임 창이 이미 열려 있습니다.
+  en: A game window is already open.
+game.play_not_installed:
+  ko: 맵 실행 파일이 아직 설치되지 않았습니다. 설정 → 컴파일에서 맵 실행 테스트를 켜세요.
+  en: The files to run maps are not installed yet. Turn on map runtime tests in Settings → Compile.
+game.play_no_map:
+  ko: 빌드한 맵이 없습니다. 먼저 빌드하세요.
+  en: There is no built map. Build it first.
+game.play_no_human:
+  ko: 이 맵에는 사람 플레이어가 없습니다.
+  en: This map has no human player.
+game.play_failed:
+  ko: "게임을 시작하지 못했습니다: %{error}"
+  en: "The game could not start: %{error}"
+game.play_refused:
+  ko: "게임을 조작하지 못했습니다: %{error}"
+  en: "The game could not be controlled: %{error}"
+game.end_victory:
+  ko: 승리
+  en: Victory
+game.end_defeat:
+  ko: 패배
+  en: Defeat
+game.end_draw:
+  ko: 무승부
+  en: Draw
+game.end_left:
+  ko: 게임에서 나갔습니다.
+  en: The game was left.
+game.end_eud:
+  ko: "EUD 오류로 끝났습니다: %{message}"
+  en: "Ended by an EUD error: %{message}"
+game.end_stalled:
+  ko: 한 틱이 끝나지 않아 멈췄습니다.
+  en: Stopped because a tick did not end.
+game.end_error:
+  ko: "오류로 끝났습니다: %{message}"
+  en: "Ended by an error: %{message}"

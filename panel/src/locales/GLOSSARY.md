@@ -9,6 +9,8 @@ SCMDraft 2, EUD Editor, Tailscale, StarCraft) are never translated.
 | --- | --- | --- |
 | 프로젝트 | Project | |
 | 프로젝트 빌드 | Build Project | header action |
+| 플레이 | Play | header action |
+| 틱 | Tick | game time |
 | 프로젝트 전환 | Switch Project | |
 | 맵 에이전트 | Map Agent | the Map window |
 | 맵 속성 | Map Properties | |

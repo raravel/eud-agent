@@ -33,6 +33,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { Toaster } from "@/components/ui/sonner";
+import { GameBar } from "@/components/GameBar";
 import { Header, type RagState } from "@/components/Header";
 import type { BrowserSettingsActions } from "@/components/BrowserSettingsPanel";
 import type { MapVaultSettingsActions } from "@/components/MapVaultSettingsPanel";
@@ -249,6 +250,7 @@ import {
 import { progressLabel } from "@/lib/progress";
 import { createProjectFileSource, type FileLineTarget } from "@/lib/projectFiles";
 import { useProjectIdentityEffect } from "@/lib/projectIdentity";
+import { useGamePlay } from "@/lib/gamePlay";
 import { formatPathForDisplay } from "@/lib/utils";
 import {
   bootstrapView,
@@ -2031,6 +2033,9 @@ export default function App() {
       cancelled = true;
     };
   }, [activeProjectPath, projectPollEnabled]);
+
+  const currentProjectId = useCallback(() => clientRef.current?.currentProjectId(), []);
+  const gamePlay = useGamePlay(projectPollEnabled ? activeProjectPath : null, currentProjectId);
 
   const handleGitConsent = useCallback(async (granted: boolean) => {
     const next = await gitConsentSet(granted);
@@ -4766,6 +4771,10 @@ export default function App() {
           hasProject={projectState.hasProject}
           onProjectBuild={() => void handleProjectBuild()}
           projectBuilding={projectBuilding}
+          // Play is disabled: uncomment the next line to show the Play button.
+          // onPlay={gamePlay.view?.available ? gamePlay.open : undefined}
+          playOpening={gamePlay.pending === "open" || gamePlay.view?.game?.state === "starting"}
+          playDisabled={projectState.compiling || Boolean(gamePlay.view?.game)}
           onOpenMapAgent={() => handleOpenMapAgent()}
           onOpenMapProperties={handleOpenMapProperties}
           onOpenScmdraft={() => void handleOpenScmdraft()}
@@ -4776,6 +4785,13 @@ export default function App() {
           onOpenNewWindow={() => void handleOpenNewWindow()}
           onPhoneConnect={() => setPhoneConnectOpen(true)}
         />
+        {gamePlay.view?.game && (
+          <GameBar
+            game={gamePlay.view.game}
+            pending={gamePlay.pending}
+            onControl={gamePlay.control}
+          />
+        )}
         <PhoneConnectDialog
           open={phoneConnectOpen}
           onOpenChange={setPhoneConnectOpen}

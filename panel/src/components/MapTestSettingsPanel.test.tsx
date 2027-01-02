@@ -10,7 +10,7 @@ const OFF: MapTestSettings = {
   enabled: false,
   installed: false,
   installing: false,
-  outdated: false,
+  problem: null,
   bundle: "sc4j-0.1.3+scr-v0.1.2-eud.1",
   downloadBytes: 122 * 1024 * 1024,
 };
@@ -36,23 +36,18 @@ describe("MapTestSettingsPanel", () => {
     expect(calls.save).not.toHaveBeenCalled();
   });
 
-  it("retries a failed automatic update", async () => {
-    const outdated = { ...OFF, enabled: true, outdated: true };
+  it("shows why the installed tests cannot run", async () => {
     const calls = actions({
-      load: vi.fn(async () => outdated),
-      save: vi.fn(async () => ({ ...OFF, enabled: true, installed: true })),
+      load: vi.fn(async () => ({
+        ...OFF,
+        enabled: true,
+        installed: true,
+        problem: "OpenGL 3.3을 쓸 수 없습니다.",
+      })),
     });
     render(<MapTestSettingsPanel actions={calls} disabled={false} />);
 
-    expect(await screen.findByText(/자동 업데이트에 실패/)).toBeInTheDocument();
-    const update = screen.getByRole("button", { name: "다시 시도" });
-    await waitFor(() => expect(update).toBeEnabled());
-
-    fireEvent.click(update);
-
-    await waitFor(() => expect(calls.save).toHaveBeenCalledWith(true));
-    expect(await screen.findByText("설치됨: sc4j-0.1.3+scr-v0.1.2-eud.1")).toBeInTheDocument();
-    expect(screen.queryByText(/자동 업데이트에 실패/)).not.toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("OpenGL 3.3을 쓸 수 없습니다.");
   });
 
   it("names the download size and turns the tests on", async () => {

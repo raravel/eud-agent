@@ -18,6 +18,13 @@ import {
   sessionModelSettingsGet,
   sessionModelSettingsSave,
   skillList,
+  gamePlayControl,
+  gamePlayOpen,
+  gamePlayState,
+  mapTestRemove,
+  mapTestSettingsGet,
+  mapTestSettingsSave,
+  toGamePlayEventView,
   mapVaultKeyClear,
   mapVaultAutoApproveSet,
   mapVaultSettingsGet,
@@ -1874,6 +1881,61 @@ describe("skillList", () => {
 
     invoke.mockResolvedValueOnce([{ id: "map-capacity", title: 1, description: "" }]);
     await expect(skillList(invoke)).rejects.toThrow("invalid response from skill_list");
+  });
+});
+
+describe("map runtime test settings commands", () => {
+  it("accept only complete settings", async () => {
+    const settings = {
+      supported: true,
+      enabled: true,
+      installed: true,
+      installing: false,
+      problem: "no OpenGL",
+      bundle: "sc4j-0.1.3",
+      downloadBytes: 1024,
+    };
+    const invoke = vi.fn().mockResolvedValue(settings);
+
+    await expect(mapTestSettingsGet(invoke)).resolves.toEqual(settings);
+    expect(invoke).toHaveBeenLastCalledWith("map_test_settings");
+    await expect(mapTestSettingsSave(true, invoke)).resolves.toEqual(settings);
+    expect(invoke).toHaveBeenLastCalledWith("map_test_settings_save", { enabled: true });
+    await expect(mapTestRemove(invoke)).resolves.toEqual(settings);
+    expect(invoke).toHaveBeenLastCalledWith("map_test_remove");
+
+    invoke.mockResolvedValueOnce({ ...settings, problem: undefined });
+    await expect(mapTestSettingsGet(invoke)).rejects.toThrow(
+      "invalid map test settings response",
+    );
+  });
+});
+
+describe("play window commands", () => {
+  const view = {
+    available: true,
+    game: { state: "held", tick: 120, savedTick: null, end: null },
+  };
+
+  it("send the action, with ticks only for a step", async () => {
+    const invoke = vi.fn().mockResolvedValue(view);
+
+    await expect(gamePlayState(invoke)).resolves.toEqual(view);
+    expect(invoke).toHaveBeenLastCalledWith("game_play_state");
+    await expect(gamePlayOpen(invoke)).resolves.toEqual(view);
+    expect(invoke).toHaveBeenLastCalledWith("game_play_open");
+    await expect(gamePlayControl("advance", 100, invoke)).resolves.toEqual(view);
+    expect(invoke).toHaveBeenLastCalledWith("game_play_control", { action: "advance", ticks: 100 });
+    await gamePlayControl("save", undefined, invoke);
+    expect(invoke).toHaveBeenLastCalledWith("game_play_control", { action: "save" });
+
+    invoke.mockResolvedValueOnce({ available: true, game: { ...view.game, state: "paused" } });
+    await expect(gamePlayState(invoke)).rejects.toThrow("invalid game play response");
+  });
+
+  it("reads the view of an event", () => {
+    expect(toGamePlayEventView({ projectId: "a", view })).toEqual(view);
+    expect(toGamePlayEventView({ projectId: "a", view: { available: true } })).toBeNull();
   });
 });
 

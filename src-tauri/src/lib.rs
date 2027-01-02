@@ -33,6 +33,7 @@ pub mod e2_import;
 pub mod e3s_nrbf;
 pub mod engine;
 pub mod fs_tools;
+pub mod game;
 pub mod git;
 pub mod grp;
 pub mod harness_import;
@@ -316,7 +317,7 @@ pub fn run() {
             let data_dirs = config::DataDirs::resolve(&*app)?;
             i18n::init_from_config(&data_dirs);
             map_test::refresh_availability(&data_dirs);
-            map_test::start_updates(app.handle().clone(), data_dirs.clone());
+            map_test::start_install(app.handle().clone(), data_dirs.clone());
             // Non-fatal: a failed dir create resurfaces on first write with context.
             if let Err(error) = data_dirs.ensure_dirs() {
                 eprintln!("eud-agent: cannot create data dirs: {error}");
@@ -659,7 +660,9 @@ pub fn run() {
             jev::jev_settings,
             map_test::map_test_settings,
             map_test::debug::map_debug_run,
-            map_test::debug::map_debug_control,
+            game::play::game_play_state,
+            game::play::game_play_open,
+            game::play::game_play_control,
             map_test::map_test_settings_save,
             map_test::map_test_remove,
             jev::jev_settings_save,

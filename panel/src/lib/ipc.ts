@@ -150,12 +150,34 @@ export interface MapTestSettings {
   enabled: boolean;
   installed: boolean;
   installing: boolean;
-  /** An older bundle is installed and this version's is not: tests stay off until the user downloads again. */
-  outdated: boolean;
+  /** Localized reason why the installed tests cannot run or why the download failed, or null. */
+  problem: string | null;
   /** The pinned engine and mod release. */
   bundle: string;
   downloadBytes: number;
 }
+
+const GAME_PLAY_STATES = ["starting", "held", "running", "ended"] as const;
+
+export type GamePlayState = (typeof GAME_PLAY_STATES)[number];
+
+/** The game of the play window. */
+export interface GamePlay {
+  state: GamePlayState;
+  tick: number;
+  /** Tick of the saved state, or null without one. */
+  savedTick: number | null;
+  /** Localized reason why the game ended. */
+  end: string | null;
+}
+
+export interface GamePlayView {
+  /** Whether map runtime tests are turned on, installed and not known to fail on this PC. */
+  available: boolean;
+  game: GamePlay | null;
+}
+
+export type GamePlayAction = "hold" | "resume" | "advance" | "save" | "load" | "close";
 
 /** Stable error codes the Jev settings commands reject with. */
 export type JevErrorCode =
@@ -1563,7 +1585,7 @@ function toMapTestSettings(value: unknown): MapTestSettings {
     typeof value.enabled !== "boolean" ||
     typeof value.installed !== "boolean" ||
     typeof value.installing !== "boolean" ||
-    typeof value.outdated !== "boolean" ||
+    !isNullableString(value.problem) ||
     typeof value.bundle !== "string" ||
     typeof value.downloadBytes !== "number"
   ) {
@@ -1574,7 +1596,7 @@ function toMapTestSettings(value: unknown): MapTestSettings {
     enabled: value.enabled,
     installed: value.installed,
     installing: value.installing,
-    outdated: value.outdated,
+    problem: value.problem,
     bundle: value.bundle,
     downloadBytes: value.downloadBytes,
   };
@@ -1604,6 +1626,62 @@ export async function mapTestRemove(
   invoke: InvokeFn = tauriInvoke,
 ): Promise<MapTestSettings> {
   return toMapTestSettings(await invoke("map_test_remove"));
+}
+
+/** Carries `{projectId, view}` whenever the game or its availability changes. */
+export const GAME_PLAY_EVENT = "game-play";
+
+function isGamePlay(value: unknown): value is GamePlay {
+  return (
+    isObject(value) &&
+    GAME_PLAY_STATES.some((state) => state === value.state) &&
+    typeof value.tick === "number" &&
+    (value.savedTick === null || typeof value.savedTick === "number") &&
+    isNullableString(value.end)
+  );
+}
+
+function isGamePlayView(value: unknown): value is GamePlayView {
+  return (
+    isObject(value) &&
+    typeof value.available === "boolean" &&
+    (value.game === null || isGamePlay(value.game))
+  );
+}
+
+function toGamePlayView(value: unknown): GamePlayView {
+  if (!isGamePlayView(value)) throw new Error("invalid game play response");
+  return value;
+}
+
+/** The view of a `game-play` payload, or null when it is not one. */
+export function toGamePlayEventView(payload: unknown): GamePlayView | null {
+  return isObject(payload) && isGamePlayView(payload.view) ? payload.view : null;
+}
+
+/** Read whether the play window is available and the game it shows. */
+export async function gamePlayState(
+  invoke: InvokeFn = tauriInvoke,
+): Promise<GamePlayView> {
+  return toGamePlayView(await invoke("game_play_state"));
+}
+
+/** Start the last built map in the play window; resolves once the game is loaded. */
+export async function gamePlayOpen(
+  invoke: InvokeFn = tauriInvoke,
+): Promise<GamePlayView> {
+  return toGamePlayView(await invoke("game_play_open"));
+}
+
+/** Control the game of the play window; `ticks` belongs to `advance`. */
+export async function gamePlayControl(
+  action: GamePlayAction,
+  ticks?: number,
+  invoke: InvokeFn = tauriInvoke,
+): Promise<GamePlayView> {
+  return toGamePlayView(
+    await invoke("game_play_control", ticks === undefined ? { action } : { action, ticks }),
+  );
 }
 
 function toJevSettings(value: unknown): JevSettings {

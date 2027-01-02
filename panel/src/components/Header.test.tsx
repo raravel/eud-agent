@@ -342,6 +342,36 @@ describe("Header — Map Agent window", () => {
     expect(screen.getByRole("button", { name: "빌드 중…" })).toBeDisabled();
   });
 
+  it("plays only an open, idle project and not while a game opens or is open", async () => {
+    const onPlay = vi.fn();
+    const header = (props: Partial<Parameters<typeof Header>[0]>) => (
+      <Header
+        project="MyMap"
+        connected={true}
+        phase="ready"
+        projectAvailable={true}
+        hasProject={true}
+        {...props}
+      />
+    );
+    const { rerender } = render(header({}));
+    expect(screen.queryByRole("button", { name: "플레이" })).not.toBeInTheDocument();
+
+    for (const blocked of [
+      { hasProject: false },
+      { projectBuilding: true },
+      { playOpening: true },
+      { playDisabled: true },
+    ]) {
+      rerender(header({ onPlay, ...blocked }));
+      expect(screen.getByRole("button", { name: "플레이" })).toBeDisabled();
+    }
+
+    rerender(header({ onPlay }));
+    await userEvent.click(screen.getByRole("button", { name: "플레이" }));
+    expect(onPlay).toHaveBeenCalledTimes(1);
+  });
+
   it("opens 맵 속성 only when a native project is open", async () => {
     const onOpenMapProperties = vi.fn();
     const { rerender } = render(

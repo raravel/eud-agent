@@ -152,120 +152,106 @@ still renders volume and fades from. `map_sound_remove` drops the removed sounds
 
 ## Map runtime tests (2026-11-17)
 
-A built map can be played headless (`map_test.rs`, Windows only). The player is `eud-runner`, a module of
-the `raravel/sc4j-scr` fork of fogofwarlabs' SC:R reimplementation (branch `eud`), run on the bundled JDK
+A built map can be played headless (`map_test.rs`, Windows only). The player is the game client
+of fogofwarlabs' SC:R reimplementation with the mod `raravel/sc4j-scr-eud-agent`, run on the bundled JDK
 and engine jars of the official SC4J release. Settings → 컴파일 → 맵 실행 테스트 (`map_test_settings`,
 `map_test_settings_save`, `map_test_remove`; not in the remote allowlist) turns it on: the first time it
-downloads the pinned `SC4J-0.1.9.zip` (official release) and the fork release `v0.1.10-eud.2`'s `scr.jar`,
-`eud-runner.jar`, `scr-enhanced-script.jar` and `rhino-1.8.1.jar` (`MOD_JARS`, class path in that order),
-each checked against its pinned size and SHA-256, extracts only the engine's
+downloads the pinned `SC4J-0.5.0-windows-x64.zip` (official release) and the mod release `v0.1.0`'s
+`scr-eud-agent.jar` (`MOD_JARS`), each checked against its pinned size and SHA-256, extracts only the engine's
 `java/`, `runtime/` and licence files, and publishes `LocalAppData/eud-agent/maptest/<bundle>/` with a
 marker listing every file and size (`progress` events of stage `map_test_install`, which `App.tsx` leaves
-to the Settings panel). A failed download leaves the switch off. 받은 파일 삭제 turns it off and removes
-the folder. After a pin bump the older bundle no longer validates, so the tool is off; while another
-bundle's marker is there and this one is missing, the panel shows 업데이트 필요 (`outdated`) with a
-download button, and the new install removes the old folder; nothing downloads by itself. `map_test::available()` (a process global, refreshed at start and by those commands) is true
-only while the switch is on and the bundle validates; only then does `tools::tool_registry()` hold
-`map_test_run` and the EPS and implementation-worker baselines carry `data/prompts/map_test.md`, so a
+to the Settings panel). After a failed download the switch stays on, and the panel shows the error. 받은 파일 삭제 turns it off and removes
+the folder. After a pin bump the older bundle no longer validates; `map_test::start_install` downloads the
+new one at the start of the app, and the new install removes the old folder. `map_test::available()` (a
+process global, refreshed at start and by those commands) is true
+only while the switch is on, the bundle validates and no client failed to start for a lasting reason
+(`no_graphics`, `starcraft_version`; the panel shows it as `problem` until the app starts again or the
+switch is turned on again);
+only then does `tools::tool_registry()` hold `map_test_run` and the `game_*` tools
+and the EPS and implementation-worker baselines carry `data/prompts/map_test.md`, so a
 change reaches a session's next turn through the baseline hash. Research, map_research and Map sessions
-never get it.
+never get them.
 
-The runner (`RunnerMain`) starts a single-player use-map-settings game in slot P1 with the interface
-state a client supplies, steps it frame by frame, and writes one JSON report to `--out`. A `.mtest` script
-(`MtestScript`) holds keys (the classic key state table, so MSQC sees them) and mouse buttons at map
-pixels (the 640x480 view moves so the pointer rests there) and checks deaths, memory (the triggers' live
-address space, `TriggerContext.getClassicAddressSpace`), the message lines at `0x640B60` (a text present, or with `not contains` absent; lines wrap with the
-client's own layout, `MessageAreaUtils` on font10 at 620 px read from CASC without GL, in every run) and
-the live unit count; a left click goes through the client's world interface, so it selects units; the view starts at
-P1's start location, follows a trigger's Center View the way the client scrolls it (EUD writes to the screen
-position are ignored by the engine), and `view X,Y` centres it on a map pixel without clicking. `shot
-[NAME]` (at most 16) draws what P1 sees at that frame of the same run: the classic SD renderer's world
-pass and the client's `ConsoleView` (minimap, selection, wireframe, portrait, command card, resources,
-countdown; the message area is redrawn by the runner without the client's wall-clock expiry) into a
-640x480 hidden GLFW window on a render thread while the simulation waits, read back to
-`--shots-dir/<NAME>.png`. GL starts only at a script's first shot; a GL failure makes the shot
-`unavailable` and never changes the runtime status. Every unreadable line is reported with its line,
-code and usage and the script does not run.
+Modules below `game/`:
 
-A JavaScript test (`tests/NAME.test.js`, `JsTest`; `--script` with a `.js` file) runs in the game's
-SC:R Enhanced script runtime: the fork's `scr-enhanced-script` module is fogofwarlabs/sc4j-scr-enhanced's
-script runtime (Apache-2.0, Rhino 1.8.1) copied with its packages, changed only where `UPSTREAM.md` says
-(the host's globals before the prelude, `ScriptRuntime.callShared`). The runner packs the file with its
-own main script into a script package on an in-memory copy of the map (the map file is untouched), checks
-it with `ScriptCheckUtils` (errors become the script's `problems`), and attaches it through
-`JsScriptExtension` (`META-INF/services`, armed only for that run). The script starts in the game's
-first frame; then the runner calls `test(t)` between frames and steps its generator: `yield
-t.wait/until/key/click` let frames pass with the same primitives `.mtest` steps use; `yield t.clickScreen` clicks a pixel
-of the 640x480 game screen without moving it (the pointer rests there one frame first, so a map that arms a
-button on hover sees it), for menus that read the pointer's screen place; every other `t`
-call (input, `mouse`, `view`, `chat`, `shot`, the reads `text/deaths/memory/units/frame`, `expect`/`require`
-matchers that record line, source, `actual` and frame) acts at once, and `game.*` (unit creation, HP,
-resources, hooks) sets the situation up. A frame step made but not yielded, a yield of anything else, or
-`t` used in a hook is a problem. The `script` section keeps the `.mtest` shape (`status`, `expects`,
-`shots`, `problems`) plus `error` (the exception that ended the test, with file:line), `scriptErrors`
-(hook errors) and `stoppedAt` (the step an unfinished test waited at); the `js` section holds the log
-(400 lines). A `// @player NAME` line names the human player (default `tester`, at most 24 bytes; an
-invalid name is a `bad_player` problem and the test does not run), for maps whose test commands check the
-name. A test that calls `.chat(` is played as a one-player network game (`--lan`, a loopback
-transport), where the chat box writes the line. `--convert-mtest IN OUT` writes the JavaScript test of a
-`.mtest` script (the first `wait` one frame shorter, since a JavaScript test starts after the first
-frame); rougelike-raise's 25 scripts converted this way give the same verdicts and frame counts.
+- `launch.rs`: the human slots of a map and the command line of every client.
+- `control.rs`: the WebSocket connection with its requests, responses and events.
+- `client.rs`: one client: start, advance, script code, console, screenshots, end.
+- `group.rs`: the clients of one game, kept at the same tick, and the report with the runtime status.
+- `trace.rs`: the running epScript statement and the profile of a debug build.
+- `play.rs`: the play window and its commands `game_play_state`, `game_play_open`, `game_play_control`.
+
+The app starts the game clients with `--control 0` and drives them over the control port, a local WebSocket
+with JSON requests (the engine's `docs/client-control.md`). Every client has a folder of its own in the temp
+folder. Hidden clients use `--hidden`, 640x480 and the classic graphics. One player starts a local
+use-map-settings game; several players are as many clients in a LAN game on `127.0.0.1`, the first one is
+the host. Each game is held before its first tick, and the random seed is fixed. The human slots are read
+from the built map, or from the source map when euddraft protected the output (`freeze`). A start needs 1 GB
+of free memory per client and 512 MB more, otherwise it is `skipped` with `memory`.
+
+A JavaScript test (`tests/NAME.test.js`) is played by one client. A folder `tests/NAME/` with `p1.js`,
+`p2.js` and so on is a test for several: every file runs in the client of its player, after `setup.js`
+ran in all of them (`map_test/test_driver.rs`). A file is the body of an async function with the script
+objects of the client (`control`, `memory`, `view`, `game`, `profile`, `expect`). It starts after tick 2;
+its checks are taken with `expect.takeResults()`. In a LAN game every client waits for the turns of the
+others, so the client of a finished file plays along (`GameGroup::play_along`). Tests of earlier app
+versions (`function* test(t)`, `.mtest`) are reported as an old format; the guide has a table to rewrite
+them. Declarations of the script objects are written from the installed jars to `build/test/api/` of the
+project, where the model reads them.
 
 The runtime status is `ok` (optionally `stoppedBy` `time_limit` or `game_ended` with the `outcome`), `failed`
-(frame, root exception), `unsupported` (an `UnsupportedOperationException` of the emulator: an EUD
-technique it does not implement, never a map bug), `hang` (one frame over 10 s: the runner's watchdog
-writes the report and halts) or `timeout`. With the `.epmap` of a `[main] debug` build it reports the
+(`frame`, `error` with the message of the client, `address` of a wrong EUD access), `unsupported` (an EUD
+technique the emulator does not implement, never a map bug), `hang` (one frame over 10 s, or a client that
+stopped while the others went on), `desync` (`frame`, `players`, `dumps`) or `skipped` with a `reason`, for a
+run that says nothing about the map. With the `.epmap` of a `[main] debug` build it reports the
 running epScript statement (`where`, `trace`), read from eudplib's trace stack located by the file's `H1`
-header; `--profile` counts walked trigger records and executed actions per frame
-(`TriggerContext.ExecutionCounter`) and attributes each action to the statement on top of the trace
-stack (`ClassicAddressSpace.WriteWatch`).
+header; `profile` counts walked trigger records and executed actions per frame
+and attributes each action to the statement on top of the trace stack (`game/trace.rs`).
 
 After a successful `build_run` the app plays the output map for 2400 frames and adds the summary as
-`runtime` (with a model-facing note for `failed`, `hang`, `unsupported` and a time-limited run); `ok` still
-depends on euddraft alone. `map_test_run {path?, frames?, trace?, profile?}` requires that the session's
-last `build_run` succeeded for the current revision, then runs `tests/*.test.js` and `tests/*.mtest` (one
-list, at most 20, sorted), one
+`runtime` (with a model-facing note for `failed`, `hang`, `unsupported`, `skipped` and a time-limited run); `ok` still
+depends on euddraft alone. `map_test_run {path?, frames?, players?, trace?, profile?, debug?}` requires that the session's
+last `build_run` succeeded for the current revision, then runs `tests/*.test.js`, `tests/*.mtest`
+(each reported as an old format) and the folders of `tests/` with a `p1.js` (one list, at most 20, sorted), one
 `path`, or a plain run of `frames`. `trace`/`profile` first build a debug variant: euddraft runs on a copy
 of the generated `build/euddraft/eud-agent.eds` whose `[main]` gets `debug: True` and `output:
 ../test/<map>`, writing `build/test/<map>`, its `.epmap` and `build/test/build.log`; the canonical output
-map and build log are untouched. Every run is a `run_process_tree` child (kill-on-close Job Object), and a
+map and build log are untouched. Every client is a `spawn_process_tree` child (kill-on-close Job Object), and a
 call spends at most 220 s on runs (each run 15..=120 s of simulation, the rest to JVM start and data
 load), below the 240 s tool bound; a run that no longer fits is `not_run`/`skipped` with `time_budget`.
-Each script's shots go to `build/test/shots/<script>/` (emptied before its run, LWJGL natives on
-`-Dorg.lwjgl.librarypath`); the first four of a call return as one image, two per row, named in order
+Each script's shots go to `build/test/shots/<script>/` (`<script>_players/` for a folder; emptied before its
+run); the first four of a call return as one image, two per row, named in order
 by `imageShots`, added after the text is bounded. The observation stays under 36 KiB (screens, then
 passed expects are dropped). The emulator's parity with
 the real game is not established: a passed test is evidence about the emulator, and `[completion]` still
 names the in-game checks.
 
-Multiplayer (2026-12-08, runner `v0.1.10-eud.3`): a JavaScript test with `// @players N` (2-8, the
-map's first N human slots) or `// @players P1:alice, P3:bob` is played as N separate `LiveGame`s, one
-per human, each with its own local player, joined in one JVM by an in-memory lockstep exchange
-(`LockstepHub`; no latency or loss) and stepped on one thread with one shared `GameData` (each
-game keeps its own unit-finder counter, readable at `0x6BD3D0`). The test file runs in every game's
-script runtime; `test(t)` runs as one generator per game in lockstep, human 1's leading (its `t`
-calls act and are recorded) and the others replaying human 1's results in order, so `game.*` set-up
-applies to every game and a test cannot desync by itself; a copy whose calls differ is `diverged`.
-`t.player(k)` drives and reads human k (input, `chat` written to every game as network chat, `shot`
-as `p<k>-NAME.png`, `text()` of that human's screen); plain `t.*` is human 1. After every frame each
-game's Sync records are compared as the client does; the first mismatch ends the run as runtime
-`desync` (`frame`, `players`, `detail`, one dump per human in `--desync-dir`, which the app sets to
-`build/test/desync/<test>/` or `_run/`, reported as project paths). The crash check after a build and
-a plain `map_test_run` (`players`, default 2) run with `--players 2`, capped by the map's human slots,
-so a shared change under a local-player condition is caught without a test. Reports add `players`
-and `playerScreens`.
+The crash check after a build and a plain `map_test_run` (`players`, default 2) run with two players, capped
+by the map's human slots, so a shared change under a local-player condition is caught without a test. The
+dumps of a `desync` go to `build/test/desync/<test>/` or `_run/`, reported as project paths. Reports add
+`players` and `playerScreens`.
 
-Leaving (2026-12-08, runner `v0.1.10-eud.4`): `t.player(k).leave()` makes human k quit and `.drop()`
-makes the others drop it, without the waiting dialog. `LockstepHub::depart` records the step after the
-turns k already sent; as `LanTurnTransport` does, every other game takes those turns, then k's Leave
-Game command (`0x57`, reason byte 3 or 6) placed before that step's turns, and the steps go on without
-k, whose own game is no longer stepped. The engine's `PlayerDeparture.leave` then applies it (player
-type 10, units neutral or killed, k's trigger records cleared); the client's own departure handling
-(display refresh, session notice) is not emulated. When the leading copy's human leaves, the copy of
-the first human still in the game leads from the next call on (it made the same calls); input or
-reads of a departed human are a `player_left` problem, plain `t.*` included once human 1 left, and
-`t.player(k)` gains `deaths`/`memory`/`units`. Reports add `players[].left {frame, reason}`; a run
-whose humans all left stops as `game_ended`. The crash check after a build never leaves.
+`map_test_run {debug}` and the map debugger of the settings (`map_debug_run`, `MapDebugger.tsx`) run
+`map_test/debug.rs`; `map_test/debug.js` is its part in the clients. A run samples the shared-state hash, the
+unit count and chosen addresses. `record` keeps the inputs of a test with the view position in the app's
+`test-history/<project>/inputs.json`, and `replay` gives the same inputs again and compares the hashes.
+`checkpoint` with `keys` saves the state at a tick and plays one branch per key from it (one player). With
+several players `firstDifference` is the first tick after which their hashes differ. Breakpoints are not possible: the engine's debugger does not stop in code that a control
+request evaluates.
+
+`game_open`, `game_list`, `game_eval` and `game_close` (`tool_exec/game_tools.rs`) keep up to four
+hidden games open between the calls of a turn; the end of the turn closes them. Every game has an id
+(`g1`, `g2` and so on, not reused until the app restarts), which `game_eval` and `game_close` take. `game_eval`
+runs code in every client, or in one while the others play along, and brings all of them to the same tick
+afterwards. `game_list` also shows the game in the play window of the project, with `openedBy` `user` in
+place of `agent`. The tools use it like every other one; the end of the turn does not close it.
+
+Play window: `game_play_open` opens the last built map in a visible window for one player. The Play button
+of the header that calls it is not shown: `onPlay` is commented out in `App.tsx`. The project handle owns
+the window (`ProjectHandle::play`), so it closes with the project. Its state goes to the panel as the
+event `game-play`: when the window opens, after every action, and once per second if it changed.
+`GameBar.tsx` shows the tick and sends the actions hold, resume, advance, save, load and close; `PlayWindow`
+in `play.rs` keeps one saved state.
 
 ## Interface language (2026-11-13)
 

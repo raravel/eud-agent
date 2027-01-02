@@ -15,6 +15,14 @@ use thiserror::Error;
 pub const BUILD_RUN_TOOL: &str = "build_run";
 /// Headless map runtime tests (`map_test.rs`); offered only while [`crate::map_test::available`].
 pub const MAP_TEST_RUN_TOOL: &str = "map_test_run";
+/// Opens the last built map in hidden game clients that stay open for `game_eval`.
+pub const GAME_OPEN_TOOL: &str = "game_open";
+/// Lists the open games with their identifiers.
+pub const GAME_LIST_TOOL: &str = "game_list";
+/// Runs JavaScript in an open game.
+pub const GAME_EVAL_TOOL: &str = "game_eval";
+/// Closes an open game or one of its clients.
+pub const GAME_CLOSE_TOOL: &str = "game_close";
 /// Bounded read of the complete log of the last `build_run`.
 pub const BUILD_LOG_READ_TOOL: &str = "build_log_read";
 /// Documentation search tool name.
@@ -1218,6 +1226,7 @@ pub fn tool_registry() -> Vec<ToolSpec> {
         registry.extend(browser_tools());
         if crate::map_test::available() {
             registry.push(map_test_tool());
+            registry.extend(game_tools());
         }
     }
     registry
@@ -1226,7 +1235,7 @@ pub fn tool_registry() -> Vec<ToolSpec> {
 fn map_test_tool() -> ToolSpec {
     project_operation_tool(
         MAP_TEST_RUN_TOOL,
-        "Play the last successful build_run of the current revision headless in an emulator of StarCraft: Remastered and run the project's map tests: every tests/*.test.js (and older tests/*.mtest), or the one `path`. A test is JavaScript (Rhino 1.8.1) declaring `function* test(t)` with the SC:R Enhanced game API (`game`, `UnitType`, `Position`, hooks such as `onUnitDied`) available; frames pass only at `yield t.wait(N)`, `yield t.until(() => cond, maxFrames)`, `yield t.key(NAME, frames)` and `yield t.click(X, Y, button, frames)`; `t.keyDown/keyUp(NAME)`, `t.press(X, Y, button)`, `t.release(button)`, `t.view(X, Y)`, `t.chat(TEXT)` and `t.shot(NAME)` act at once; `yield t.clickScreen(X, Y, button, frames)` and `t.mouse(X, Y)` take a pixel of the 640x480 game screen without moving it (menus that read the pointer's screen place); `// @player NAME` in the file names the player (default `tester`); reads `t.text()`, `t.deaths(player 1-12, unit)`, `t.memory(addr)`, `t.units()`, `t.frame()`; checks `t.expect(v)` / `t.require(v)` with `.toBe`, `.not.toBe`, `.atLeast`, `.atMost`, `.above`, `.below`, `.toContain`, `.not.toContain`. Returns per file passed, failed (with each check's actual value), inconclusive (unsupported by the emulator) or error (problems with line and usage, or the exception), the runtime status, the final message lines, the script log (`jsLog`) and the shots, the first four of them as one image (two per row, in `imageShots` order). `frames` plays N frames without tests, as `players` humans (default 2, capped by the map's human slots; 1 = single player). `// @players N` (or `// @players P1:alice, P3:bob`) makes a test a multiplayer game of 2-8 humans: `t.player(k)` drives and reads human k (`key`, `click`, `clickScreen`, `mouse`, `press`, `release`, `view`, `chat`, `shot`, `text()`, `deaths`, `memory`, `units`), `t.player(k).leave()` / `.drop()` makes human k quit or be dropped mid-game (the rest play on; a departed human's input or reads are a `player_left` problem), plain `t.*` is human 1, and the first Sync mismatch ends the run as runtime `desync` (frame, players, dump files). `trace` reports the epScript line running at a failure or hang and `profile` counts trigger actions per frame and per epScript line; both build a debug variant in build/test/.",
+        "Play the last successful build_run of the current revision headless in an emulator of StarCraft: Remastered and run the project's map tests: every test of tests/, or the one `path`. A test for one player is a file tests/NAME.test.js; a test for several players is a folder tests/NAME/ with p1.js, p2.js and so on, one file per player, and an optional setup.js that runs for every player first. A test is JavaScript, the body of an async function, with the SC:R game API (`game`, `UnitType`, `Position`), `control` (keys, mouse, chat, screenshots; frames pass only at `await control.advance(N)`, `control.press` and `control.click`), `memory` (EUD addresses) and `expect` available. Returns per test passed, failed (with each check's actual value), inconclusive (unsupported by the emulator), error (the exception) or not_run, the runtime status, the final message lines, the script log (`jsLog`) and the shots, the first four of them as one image (two per row, in `imageShots` order). `frames` plays N frames without tests, as `players` humans (default 2, capped by the map's human slots; 1 = single player). `trace` reports the epScript line running at a failure or hang and `profile` counts trigger actions per frame and per epScript line; both build a debug variant in build/test/.",
         schema(
             json!({
                 "path": string_schema(),
@@ -1238,8 +1247,6 @@ fn map_test_tool() -> ToolSpec {
                     "checkpoint": integer_schema(),
                     "keys": {"type":"array","items":integer_schema()},
                     "memory": {"type":"array","items":integer_schema()},
-                    "breakpoints": {"type":"array","items":integer_schema()},
-                    "watch": {"type":"array","items":string_schema()},
                     "record": boolean_schema(),
                     "replay": boolean_schema()
                 }), &[]),
@@ -1247,6 +1254,35 @@ fn map_test_tool() -> ToolSpec {
             &[],
         ),
     )
+}
+
+/// The tools that keep a game of the built map open, offered with [`MAP_TEST_RUN_TOOL`].
+fn game_tools() -> Vec<ToolSpec> {
+    vec![
+        read_tool(
+            GAME_OPEN_TOOL,
+            "Open the last built map in a hidden game and hold it before its first tick, to look into it step by step with game_eval. `players` (1-8, default 1) opens one client per human player. Returns the id `game` for the other game tools. Up to 4 games can be open, for example one before and one after a build_run. They stay open for the following calls of this turn and are closed when the turn ends.",
+            schema(json!({"players": integer_schema()}), &[]),
+        ),
+        read_tool(
+            GAME_LIST_TOOL,
+            "List all open games: the id `game`, `openedBy` (`agent` for game_open, `user` for a game that the user opened in the app), the state (`held`, `running` or `ended`), the tick and the players.",
+            schema(json!({}), &[]),
+        ),
+        read_tool(
+            GAME_EVAL_TOOL,
+            "Run JavaScript in the open game `game` and return the value of its `return`, the console, the results of `expect`, the screenshots and the tick. The code is the body of an async function with the API of the map tests; a held game advances only in `await control.advance(ticks)`, `control.press` and `control.click`. A running game advances by itself: call `await control.hold()` first and `await control.resume()` at the end. In a game of several players the code runs in every client at the same time, or only in `client` (1 = the first player) while the others play along without input.",
+            schema(
+                json!({"game": string_schema(), "code": string_schema(), "client": integer_schema()}),
+                &["game", "code"],
+            ),
+        ),
+        read_tool(
+            GAME_CLOSE_TOOL,
+            "Close the open game `game`, or only `client` of a game of several players, which the others see as a player who left. Close only games with `openedBy: agent`, unless the user asks for it.",
+            schema(json!({"game": string_schema(), "client": integer_schema()}), &["game"]),
+        ),
+    ]
 }
 
 fn eud_tool_registry() -> Vec<ToolSpec> {
