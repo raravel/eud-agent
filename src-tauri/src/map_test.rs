@@ -47,7 +47,7 @@ const MAX_ENGINE_FILES: usize = 4_000;
 const MAX_ENGINE_BYTES: u64 = 768 * 1024 * 1024;
 
 /// The release of `raravel/sc4j-scr-eud-agent` holding the SC:R mod built for [`ENGINE_VERSION`].
-pub const MOD_RELEASE: &str = "v0.1.0";
+pub const MOD_RELEASE: &str = "v0.1.1";
 
 /// A jar of [`MOD_RELEASE`], downloaded from that release.
 struct ModJar {
@@ -60,13 +60,13 @@ struct ModJar {
 const MOD_JARS: [ModJar; 1] = [
     ModJar {
         file: "scr-eud-agent.jar",
-        sha256: "37e20304b45978aaac7bc661914eae8471ea0f6c2637a0c36aadeb56f0150299",
-        bytes: 6_250_308,
+        sha256: "a9cde57f0270b2510076b83669ebdf9dc6d83e3896f1edf4cc637b5b6361fff8",
+        bytes: 6_250_446,
     },
 ];
 
 /// The install folder name: one immutable bundle per pinned engine and mod release.
-pub const BUNDLE: &str = "sc4j-0.5.0+scr-eud-agent-v0.1.0";
+pub const BUNDLE: &str = "sc4j-0.5.0+scr-eud-agent-v0.1.1";
 const MARKER: &str = ".maptest-install.json";
 /// Windows refuses to rename a folder while another program has a file in it open. A virus scanner can read
 /// the extracted files for several seconds, longer than `memory::retry_transient` waits (2.5 s), so the

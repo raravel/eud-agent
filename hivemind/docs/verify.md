@@ -107,6 +107,11 @@ validate selection and prompt assembly, not a live model's use of the guidance.
 ## Central summons and closed-loop instructions
 
 The recorded EPS/Map handoff created an external summon platform and explicitly opened the
+Bundle `sc4j-0.5.0+scr-eud-agent-v0.1.1` passed `the_pinned_bundle_installs` with a fresh
+local base. With that download, `a_map_plays_in_the_installed_engine` passed four-player
+LAN on AgentSolo-01 sky (10/10 checks, selectable computer races) and AgentWorkers-01
+four (15/15, fixed races). Source and built map SHA-256 values stayed unchanged.
+
 enemy route into an open path, despite the requested loop. The skill now specifies central direct summons, a closed
 perimeter with collision-aware final-to-first verification, and independent ground separation.
 The Map Agent baseline preserves that topology and does not treat generic candidate validity

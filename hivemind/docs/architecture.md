@@ -156,7 +156,7 @@ A built map can be played headless (`map_test.rs`, Windows only). The player is 
 of fogofwarlabs' SC:R reimplementation with the mod `raravel/sc4j-scr-eud-agent`, run on the bundled JDK
 and engine jars of the official SC4J release. Settings → 컴파일 → 맵 실행 테스트 (`map_test_settings`,
 `map_test_settings_save`, `map_test_remove`; not in the remote allowlist) turns it on: the first time it
-downloads the pinned `SC4J-0.5.0-windows-x64.zip` (official release) and the mod release `v0.1.0`'s
+downloads the pinned `SC4J-0.5.0-windows-x64.zip` (official release) and the mod release `v0.1.1`'s
 `scr-eud-agent.jar` (`MOD_JARS`), each checked against its pinned size and SHA-256, extracts only the engine's
 `java/`, `runtime/` and licence files, and publishes `LocalAppData/eud-agent/maptest/<bundle>/` with a
 marker listing every file and size (`progress` events of stage `map_test_install`, which `App.tsx` leaves
